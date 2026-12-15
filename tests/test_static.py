@@ -46,3 +46,16 @@ assert cmd[cmd.index('-af') + 1] == convert.CLEAN_AF and cmd[cmd.index('-ar') + 
 assert cmd[cmd.index('-map'):cmd.index('-map') + 4] == ['-map', '0:v:0', '-map', '1:a'], 'cleaned sound replaces the AVI audio'
 assert '-af' not in convert.command('in.avi', 'out.mp4', 'MP4 · H.264 (plays everywhere)', info={}), 'clean-up only when asked'
 print('Mini DVR sound clean-up ok')
+
+# Advanced settings: CPU by default, unknown saved values fall back, GPU ids map to the right ffmpeg encoder
+from gr8core import accel
+accel.load({'adv_speed': 'nonsense', 'adv_threads': 'Half of the cores'})
+assert accel.CONFIG['speed'] == accel.DEFAULTS['speed'] and accel.CONFIG['gpu'] == 'off'
+v = accel.video('h264', 'High')
+assert v['gpu'] is None and v['args'][:6] == ['-c:v', 'libx264', '-crf', '16', '-preset', 'medium'] and '-threads' in v['args']
+assert accel.video('hevc', 'Small')['args'][:3] == ['-c:v', 'libx265', '-crf']
+assert accel._gpu_args('vaapi:/dev/dri/renderD128', 'h264', 'High')[:2] == ['-c:v', 'h264_vaapi']
+assert accel._gpu_args('amf', 'hevc', 'Medium')[:2] == ['-c:v', 'hevc_amf']
+assert accel._hw('vaapi:/dev/dri/renderD129')[1] == 'format=nv12,hwupload' and accel._hw('amf') == ([], '')
+accel.load({})
+print('advanced settings ok')

@@ -11,9 +11,23 @@ class Cancelled(Exception):
     pass
 
 
+low_priority = False                                 # set by the app from its advanced settings
+
+
+def _nice():
+    try:
+        os.nice(10)
+    except OSError:
+        pass
+
+
 def Popen(*a, **k):
     if os.name == 'nt':
         k.setdefault('creationflags', 0x08000000)
+        if low_priority:
+            k['creationflags'] |= 0x00004000      # BELOW_NORMAL_PRIORITY_CLASS: the desktop stays responsive
+    elif low_priority:
+        k.setdefault('preexec_fn', _nice)
     if cancelled:
         raise Cancelled()
     p = _sp.Popen(*a, **k)

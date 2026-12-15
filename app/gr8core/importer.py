@@ -1,6 +1,6 @@
 """Import DVR recordings: weave both fields (open-minidvr-50i weave), overscan crop, looks, MP4."""
-import argparse, glob, os, shutil, tempfile
-from . import looks, procs, weave
+import argparse, glob, os
+from . import accel, looks, procs, weave
 
 weave.subprocess = procs
 
@@ -16,68 +16,64 @@ def find_clips(folder):
     return out
 
 
-def weave_args(bob=True, pcm=False):
+def weave_args(bob=True, encoder=None):
     return argparse.Namespace(bob=bob, both=False, prores=False, crf='14', w704=False, widescreen=False, wss=20.0,
-                              parity='auto', pause=False, files=[], pcm=pcm)
+                              parity='auto', pause=False, files=[], encoder=encoder)
 
 
 def import_clip(src, dst_dir, use_looks=True, overscan=True, keep_576i=False, log=print, out_name=None, rotate='0°',
-                clean_audio=True, on_grade=None):
-    """Returns the list of files written. out_name = file name without extension. clean_audio: convert.CLEAN_AF on
-    the sound (the woven intermediate keeps it as PCM, so it is encoded only once). on_grade(0..1): progress of the
-    final grading/encoding step (the weave step reports through weave's own % output)."""
+                clean_audio=True, quality='High'):
+    """Returns the list of files written. out_name = file name without extension.
+
+    One pass: weave.py streams the woven frames straight into the ffmpeg that deinterlaces, crops, grades with the
+    looks, cleans the sound (clean_audio: convert.CLEAN_AF) and encodes - on the GPU or the CPU as the advanced
+    settings say (accel). Progress is weave's own % output (fields read)."""
+    from .convert import ROTATIONS, CLEAN_AF
     name = os.path.splitext(os.path.basename(src))[0]
     stem = out_name or name
     os.makedirs(dst_dir, exist_ok=True)
-    tmpdir = tempfile.mkdtemp(prefix='gr8dvr_')
-    try:
-        st = looks.stamps(src)
-        p50 = looks.fps_mode(st) == 1
-        mid = os.path.join(tmpdir, name + ('_p50.mkv' if p50 else '_i25.mkv'))
-        log(f'{name}: weaving fields -> {"50p/60p smooth" if p50 else "25p/30p cinematic"}')
-        field_rate = weave.convert(src, mid, weave_args(p50, pcm=True)) or 50.0
-        if keep_576i:
-            log(f'{name}: 576i master')
-            master = os.path.join(dst_dir, stem + '_576i.mp4')
-            weave.convert(src, master, weave_args(False))
-        segs = looks.segments([p for _, p in st], rate=field_rate) if use_looks else [(0.0, None, 0)]
+    st = looks.stamps(src)
+    p50 = looks.fps_mode(st) == 1
+    out = os.path.join(dst_dir, stem + ('_GR8DVR.mp4' if use_looks else '_original.mp4'))
+    v = accel.video('h264', quality)
+    log(f'{name}: weaving, grading and encoding -> {os.path.basename(out)} '
+        f'({"50p/60p smooth" if p50 else "25p/30p cinematic"}, {v["gpu"] or "CPU"})')
+
+    def encoder(w):
+        segs = looks.segments([p for _, p in st], rate=w['field_rate']) if use_looks else [(0.0, None, 0)]
         for a, b, p in segs:
             if b is not None:
                 log(f'  {a:7.2f}s - {b:7.2f}s  preset {p} {looks.LOOKS[p][0]}')
-        out = os.path.join(dst_dir, stem + ('_GR8DVR.mp4' if use_looks else '_original.mp4'))
-        log(f'{name}: grading -> {os.path.basename(out)}')
-        from .convert import probe, ROTATIONS, CLEAN_AF
-        try:
-            mi = probe(mid)
-        except Exception:                                    # noqa: BLE001
-            mi = {}
-        lines, dur = mi.get('height') or 576, mi.get('duration') or 0
-        graph = looks.filter_graph(segs, overscan, use_looks, pre='' if p50 else 'bwdif=mode=send_frame',
-                                   lines=lines)
+        dein = 'bwdif=mode=send_field:parity=tff' if p50 else 'bwdif=mode=send_frame:parity=tff'
+        graph = looks.filter_graph(segs, overscan, use_looks, pre=f"setfield=tff,{dein},setsar={w['sar']}",
+                                   lines=w['height'])
         vout = '[v]'
         if ROTATIONS.get(rotate):
             graph += f';[v]{ROTATIONS[rotate]}[vr]'
             vout = '[vr]'
-        cmd = ['ffmpeg', '-v', 'error', '-y', '-i', mid, '-filter_complex', graph, '-map', vout, '-map', '0:a?',
-               '-c:v', 'libx264', '-crf', '16', '-preset', 'slow', '-pix_fmt', 'yuv420p',
-               *(['-af', CLEAN_AF] if clean_audio else []), '-c:a', 'aac', '-b:a', '192k', '-ar', '48000',
-               '-movflags', '+faststart', '-progress', 'pipe:1', '-nostats', out]
-        p = procs.Popen(cmd, stdout=procs.PIPE, stderr=procs.PIPE, text=True)
-        for line in p.stdout:
-            if line.startswith('out_time_us=') and on_grade and dur:
-                try:
-                    on_grade(min(1.0, int(line.split('=')[1]) / 1e6 / dur))
-                except ValueError:
-                    pass
-        err = p.stderr.read()
-        rc = p.wait()
-        procs._live.discard(p)
+        if v['up']:
+            graph += f";{vout}{v['up']}[vh]"
+            vout = '[vh]'
+        return ['ffmpeg', '-v', 'error', '-y', *v['pre'], *w['raw'], '-i', w['audio'],
+                '-filter_complex', graph, '-map', vout, '-map', '1:a?', *v['args'],
+                *(['-af', CLEAN_AF] if clean_audio else []), '-c:a', 'aac', '-b:a', '192k', '-ar', '48000',
+                '-movflags', '+faststart', '-shortest', out]
+
+    def stopped():
+        if os.path.exists(out):
+            os.remove(out)
+        raise procs.Cancelled()
+
+    try:
+        weave.convert(src, out, weave_args(p50, encoder))
+    except weave.Failed:
         if procs.cancelled:
-            if os.path.exists(out):
-                os.remove(out)
-            raise procs.Cancelled()
-        if rc:
-            raise RuntimeError(err.strip().splitlines()[-1] if err.strip() else f'ffmpeg failed ({rc})')
-        return [out] + ([master] if keep_576i else [])
-    finally:
-        shutil.rmtree(tmpdir, ignore_errors=True)
+            stopped()
+        raise
+    if procs.cancelled:
+        stopped()
+    if keep_576i:
+        log(f'{name}: 576i master')
+        master = os.path.join(dst_dir, stem + '_576i.mp4')
+        weave.convert(src, master, weave_args(False))
+    return [out] + ([master] if keep_576i else [])

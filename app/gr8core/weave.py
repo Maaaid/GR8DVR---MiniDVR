@@ -271,8 +271,6 @@ def convert(src, dst, args):
     else:
         venc = ['-c:v', 'libx264', '-crf', args.crf, '-preset', 'slow', '-pix_fmt', 'yuv420p']
         aenc = ['-c:a', 'aac', '-b:a', '128k']
-    if getattr(args, 'pcm', False):                       # intermediate for the importer: keep the sound untouched
-        aenc = ['-c:a', 'pcm_s16le']
     if args.bob:
         vf, flags = f'setfield=tff,bwdif=mode=send_field:parity=tff,setsar={sar}', []
     else:
@@ -290,9 +288,14 @@ def convert(src, dst, args):
     audio = avi_audio(src, os.path.join(tmp.name, 'audio.wav')) or src
     dec = subprocess.Popen(['ffmpeg', '-v', 'error', '-i', src, *dvf, '-f', 'rawvideo', '-pix_fmt', 'yuv422p', '-'],
                            stdout=subprocess.PIPE)
-    enc = subprocess.Popen(['ffmpeg', '-v', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'yuv422p', '-s', f'{W}x{H}',
-                            '-r', rate, '-i', '-', '-i', audio, '-map', '0:v', '-map', '1:a?', '-vf', vf,
-                            *venc, *flags, *aenc, '-shortest', dst], stdin=subprocess.PIPE)
+    raw = ['-f', 'rawvideo', '-pix_fmt', 'yuv422p', '-s', f'{W}x{H}', '-r', rate, '-i', '-']
+    hook = getattr(args, 'encoder', None)
+    if hook:   # the caller encodes the woven frames itself (the importer grades and encodes them in one pass)
+        cmd = hook({'raw': raw, 'audio': audio, 'sar': sar, 'bob': args.bob, 'height': H, 'field_rate': fps})
+    else:
+        cmd = ['ffmpeg', '-v', 'error', '-y', *raw, '-i', audio, '-map', '0:v', '-map', '1:a?', '-vf', vf,
+               *venc, *flags, *aenc, '-shortest', dst]
+    enc = subprocess.Popen(cmd, stdin=subprocess.PIPE)
 
     def planes(buf):
         f = np.frombuffer(buf, np.uint8)

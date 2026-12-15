@@ -217,6 +217,9 @@ class Help(tk.Canvas):
         Tooltip(self, text)
 
 
+ANIMATE = True                                          # the app turns the banner animation off (advanced settings)
+
+
 class Progress(tk.Canvas):
     """Segmented Win95 progress bar, with an optional caption in the middle (e.g. '42 %')."""
     def __init__(self, parent, width=300, height=20):
@@ -535,6 +538,7 @@ class Helix(Backdrop):
         self.state, self.t, self.until = 'idle', 0, 0
         self.progress, self.shown = 0.0, 0.0
         self.sparks = []
+        self._still = None
         self.BG = (4, 30, 120)
         self.cols = [_wave_rgb(680 - 290 * (i + .5) / self.BANDS) for i in range(self.BANDS)]   # red -> violet
         self._anim()
@@ -567,7 +571,9 @@ class Helix(Backdrop):
         import time
         t0 = time.perf_counter()
         try:
-            self._frame()
+            if ANIMATE or self.t < 3 or self.state != self._still:   # animation off: redraw only on a state change
+                self._still = None if ANIMATE else self.state
+                self._frame()
         finally:
             delay = max(40, int((time.perf_counter() - t0) * 2000))
             self.after(delay, lambda: self.after_idle(self._anim))

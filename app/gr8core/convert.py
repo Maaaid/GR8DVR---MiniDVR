@@ -1,7 +1,7 @@
 """General media converter (any ffmpeg-readable video -> MP4/MOV/MKV/GIF/audio), rotate, preview frames."""
 import json, os, shutil, tempfile
 import subprocess as _sp
-from . import procs, weave
+from . import accel, procs, weave
 
 _NOWIN = {'creationflags': 0x08000000} if os.name == 'nt' else {}   # previews are not cancellable jobs
 
@@ -92,7 +92,13 @@ def command(src, dst, fmt, quality='High', rotate='0°', deinterlace=True, info=
     ext, vargs, aargs, _ = FORMATS[fmt]
     gif = ext == '.gif'
     vf = vfilters(info, rotate, deinterlace, gif)
-    cmd = ['ffmpeg', '-hide_banner', '-v', 'error', '-y', '-i', src]
+    pre = []
+    if vargs and vargs[1] in ('libx264', 'libx265'):     # H.264 / H.265: GPU or CPU as the advanced settings say
+        v = accel.video('hevc' if vargs[1] == 'libx265' else 'h264', quality, QUALITY[quality])
+        pre, vargs = v['pre'], v['args']
+        if v['up']:
+            vf = (vf + ',' if vf else '') + v['up']
+    cmd = ['ffmpeg', '-hide_banner', '-v', 'error', '-y', *pre, '-i', src]
     if clean_wav and not gif:
         cmd += ['-i', clean_wav] + (['-map', '1:a'] if ext == '.mp3' else ['-map', '0:v:0', '-map', '1:a'])
         aargs = ['-af', CLEAN_AF] + aargs + ['-ar', '48000']
@@ -102,8 +108,6 @@ def command(src, dst, fmt, quality='High', rotate='0°', deinterlace=True, info=
         cmd += ['-filter_complex' if gif else '-vf', vf]
     if gif:
         return cmd + ['-an', '-progress', 'pipe:1', '-nostats', dst]
-    if vargs and vargs[1] in ('libx264', 'libx265'):
-        vargs = vargs + ['-crf', QUALITY[quality], '-preset', 'slow']
     extra = ['-movflags', '+faststart'] if ext in ('.mp4', '.mov') else []
     return cmd + vargs + aargs + extra + ['-progress', 'pipe:1', '-nostats', dst]
 
@@ -197,7 +201,7 @@ def describe(info, fmt, quality, rotate, deinterlace, path='', clean=False):
         lines.append('Output: MP3 256 kbit/s, sound only' + (f' · {CLEAN_DESC}' if clean else ''))
     else:
         codec = {'libx264': 'H.264', 'libx265': 'H.265 (HEVC)', 'prores_ks': 'ProRes 422 HQ'}[vargs[1]]
-        q = f", quality CRF {QUALITY[quality]} ({quality.lower()})" if vargs[1] != 'prores_ks' else ''
+        q = f", quality {quality.lower()} · {accel.describe()}" if vargs[1] != 'prores_ks' else ''
         lines.append(f'Video: {codec}{q}, same resolution')
         lines.append('Audio: ' + {'.mov': 'uncompressed PCM', '.mkv': 'lossless FLAC'}.get(ext, 'AAC 192 kbit/s')
                      + (f', {CLEAN_DESC}' if clean else ''))

@@ -13,7 +13,7 @@ from tkinter import filedialog, messagebox, ttk
 if getattr(sys, 'frozen', False):                      # bundled ffmpeg/ffprobe/ffplay live in the unpack dir
     os.environ['PATH'] = sys._MEIPASS + os.pathsep + os.environ.get('PATH', '')
 
-from gr8core import VERSION, convert, firmware, importer, legal, library, looks, sound, vendor, weave  # noqa: E402
+from gr8core import VERSION, accel, convert, firmware, importer, legal, library, looks, procs, sound, vendor, weave  # noqa: E402
 import gr8w95 as w
 from gr8w95 import ACC, BEIGE, DK, F, FACE, FIELD, HI, LINK, LT, SH
 DIM = '#454a66'   # secondary text on the pearl face
@@ -200,6 +200,8 @@ class Splash(tk.Toplevel):
 class App:
     def __init__(self, root):
         self.root, self.q = root, queue.Queue()
+        accel.load(library.load_settings())
+        self._apply_advanced()
         root.title(f'GR8DVR {VERSION}')
         root.geometry('1000x720')
         root.minsize(960, 690)
@@ -214,6 +216,8 @@ class App:
         self._footer()
         self._fit()
         root.after(100, self._poll)
+        if accel.CONFIG['gpu'] != 'off':                   # test the graphics card in the background once
+            threading.Thread(target=lambda: (accel.detect(), self.post(self.converter._explain)), daemon=True).start()
 
     def _fit(self):
         """Grow the window to what the widgets need (Windows fonts / display scaling make them taller),
@@ -239,6 +243,8 @@ class App:
         self.snd = tk.BooleanVar(value=library.load_settings().get('sounds', True))
         sound.enabled = self.snd.get()
         o.add_checkbutton(label='Sounds', variable=self.snd, command=self._sounds)
+        o.add_separator()
+        o.add_command(label='Advanced settings (speed, graphics card)…', command=self.show_advanced)
         m.add_cascade(label='Options', menu=o, underline=0)
         h = tk.Menu(m, tearoff=0)
         h.add_command(label='Install guide && FAQ (website)', command=lambda: webbrowser.open(URL_PAGE))
@@ -312,6 +318,107 @@ class App:
         txt.insert('1.0', legal.LICENSE)
         txt.configure(state='disabled')
         w.Button(t, 'OK', t.destroy, default=True).pack(pady=(0, 8))
+
+    # --- advanced settings: GPU encoding, CPU speed and cores, priority, animation (gr8core.accel)
+    @staticmethod
+    def _apply_advanced():
+        procs.low_priority = accel.CONFIG['low_priority']
+        w.ANIMATE = accel.CONFIG['animation']
+
+    def show_advanced(self):
+        t = tk.Toplevel(self.root)
+        t.title('Advanced settings')
+        t.transient(self.root)
+        t.resizable(False, False)
+        GPU_OFF, GPU_AUTO = 'Off - the processor (CPU) encodes', 'Automatic - the best graphics card found'
+        id2lbl = {'off': GPU_OFF, 'auto': GPU_AUTO}           # encoder id <-> what the dropdown shows
+        lbl2id = {GPU_OFF: 'off', GPU_AUTO: 'auto'}
+        gpu_var = tk.StringVar(value=id2lbl.get(accel.CONFIG['gpu'], 'Checking…'))
+        speed = tk.StringVar(value=accel.CONFIG['speed'])
+        cores = tk.StringVar(value=accel.CONFIG['threads'])
+        low = tk.BooleanVar(value=accel.CONFIG['low_priority'])
+        anim = tk.BooleanVar(value=accel.CONFIG['animation'])
+        found = tk.StringVar(value='Looking for graphics cards…')
+
+        def save(*_):
+            g = gpu_var.get()
+            accel.CONFIG.update(gpu=lbl2id.get(g, accel.CONFIG['gpu']),
+                                speed=speed.get(), threads=cores.get(), low_priority=low.get(),
+                                animation=anim.get())
+            self._apply_advanced()
+            library.save_settings(**accel.saved())
+            self.converter._explain()
+
+        def row(parent, label, widget_fn, tip):
+            r = tk.Frame(parent)
+            r.pack(fill='x', pady=2)
+            tk.Label(r, text=label, width=22, anchor='w').pack(side='left')
+            widget_fn(r).pack(side='left')
+            w.Help(r, tip).pack(side='right', padx=(8, 0))
+
+        g = w.group(t, 'Video encoding')
+        g.pack(fill='x', padx=10, pady=(10, 4))
+        made = {}
+        row(g, 'Graphics card (GPU):',
+            lambda r: made.setdefault('gd', w.Dropdown(r, gpu_var, [GPU_OFF, GPU_AUTO], width=44, command=save)),
+            'The graphics card encodes the video about 5x faster and leaves the processor almost idle (cooler, '
+            'quieter, longer battery). Files are a little larger for the same picture quality.\n\n'
+            'AMD Radeon: VAAPI on Linux, AMF on Windows. NVIDIA: NVENC. Intel: VAAPI / Quick Sync. '
+            'Mac: VideoToolbox.\n\nEvery card is tested before use; if it fails, the processor takes over.')
+        gd = made['gd']
+        tk.Label(g, textvariable=found, anchor='w', justify='left', fg=SH).pack(fill='x', pady=(0, 4))
+        row(g, 'Processor speed:', lambda r: w.Dropdown(r, speed, accel.SPEEDS, width=44, command=save),
+            'Only used when the processor encodes.\n\nBalanced: same picture and file size as Best quality, '
+            'about 40% faster.\nFast: about 70% faster, a very slightly softer picture.\n'
+            'Best quality: the slowest, for the last bit of detail.')
+        row(g, 'Processor cores:', lambda r: w.Dropdown(r, cores, accel.THREADS, width=44, command=save),
+            f'This computer has {os.cpu_count() or "?"} logical cores.\n\nAll cores: fastest. Leave cores free '
+            'to keep working comfortably during a long conversion (it then takes a little longer).')
+        g = w.group(t, 'This computer')
+        g.pack(fill='x', padx=10, pady=4)
+        r = tk.Frame(g)
+        r.pack(fill='x', pady=2)
+        w.Check(r, 'Convert at low priority (the computer stays responsive)', low, command=save).pack(side='left')
+        r = tk.Frame(g)
+        r.pack(fill='x', pady=2)
+        w.Check(r, 'Animate the banner (off: saves processor on small computers)', anim,
+                command=save).pack(side='left')
+        b = tk.Frame(t)
+        b.pack(fill='x', padx=10, pady=(6, 10))
+
+        def detect(force=False):
+            found.set('Testing the graphics cards…')
+
+            def work():
+                res = accel.detect(force)
+                self.post(show, res)
+            threading.Thread(target=work, daemon=True).start()
+
+        def show(res):
+            if not t.winfo_exists():
+                return
+            for i, label in res:
+                id2lbl[i], lbl2id[label] = label, i
+            gd.set_choices([GPU_OFF, GPU_AUTO] + [label for _, label in res])
+            cur = accel.CONFIG['gpu']
+            gpu_var.set(id2lbl.get(cur, f'{cur} (not working here - the processor encodes)'))
+            found.set('Working: ' + ', '.join(label for _, label in res) if res else
+                      'No working GPU encoder found - the processor encodes.')
+
+        def defaults():
+            accel.CONFIG.update(accel.DEFAULTS)
+            gpu_var.set(GPU_OFF); speed.set(accel.DEFAULTS['speed']); cores.set(accel.DEFAULTS['threads'])
+            low.set(accel.DEFAULTS['low_priority']); anim.set(accel.DEFAULTS['animation'])
+            save()
+
+        w.Button(b, 'Test again', lambda: detect(True)).pack(side='left')
+        w.Button(b, 'Defaults', defaults).pack(side='left', padx=6)
+        w.Button(b, 'OK', t.destroy, default=True).pack(side='right')
+        t.update_idletasks()                                 # centre it on the main window
+        r = self.root
+        t.geometry(f'+{r.winfo_rootx() + max(0, (r.winfo_width() - t.winfo_reqwidth()) // 2)}'
+                   f'+{r.winfo_rooty() + max(0, (r.winfo_height() - t.winfo_reqheight()) // 3)}')
+        detect()
 
     # --- background jobs talk to the UI through this queue
     def post(self, fn, *a):
@@ -874,7 +981,7 @@ class ClipTab:
                        f"(as recorded) · {'TV-style edge crop' if self.overscan.get() else 'full frame'} → "
                        f"{ow}×{oh} 4:3\nLooks: {used if self.use_looks.get() else 'off (original colours)'}"
                        f"{' · ' + ROT_NAMES[r['rotate']] if r['rotate'] != '0°' else ''}\n"
-                       f"H.264 CRF 16, AAC 192 kbit/s 48 kHz"
+                       f"H.264 · {accel.describe()} · AAC 192 kbit/s 48 kHz"
                        f"{', ' + convert.CLEAN_DESC if self.clean.get() else ''}, MP4\nSaved as: {name}_"
                        f"{'GR8DVR' if self.use_looks.get() else 'original'}.mp4")
             else:
@@ -999,10 +1106,8 @@ class ClipTab:
         import time
         ok, errs, n = 0, [], len(jobs)
         os.makedirs(out, exist_ok=True)
-        # Work per clip for the overall estimate: its playing time, twice for Mini DVR D1 clips (weave + grade
-        # are two full encodes).
-        work = [max(1.0, r.get('real_dur') or (r['info'] or {}).get('duration') or 1) * (2 if r.get('dvr') else 1)
-                for _, r in jobs]
+        # Work per clip for the overall estimate: its playing time.
+        work = [max(1.0, r.get('real_dur') or (r['info'] or {}).get('duration') or 1) for _, r in jobs]
         total, t_all = sum(work), time.monotonic()
         for k, (iid, r) in enumerate(jobs):
             name = os.path.basename(r['path'])
@@ -1031,16 +1136,15 @@ class ClipTab:
                 stem = self._out_name(r)
                 if r.get('dvr'):
                     import re
-                    # weave prints how many fields it has read (half the work), grading reports the other half
-                    sys.stdout = _QWriter(lambda s: [prog(int(m) / 100 * 0.5) for m in re.findall(r'(\d+)%', s)[-1:]])
+                    # one pass: weave's % of fields read is the progress of the whole import
+                    sys.stdout = _QWriter(lambda s: [prog(int(m) / 100) for m in re.findall(r'(\d+)%', s)[-1:]])
                     try:
                         outs = importer.import_clip(r['path'], out, use_looks=o.get('looks', True),
                                                     overscan=o.get('overscan', True), keep_576i=o.get('keep', False),
                                                     out_name=self._free(out, stem, '_GR8DVR.mp4' if o.get('looks', True)
                                                                         else '_original.mp4'),
-                                                    log=lambda m: prog(0.5) if 'grading' in m else None,
-                                                    rotate=r['rotate'], clean_audio=o.get('clean', True),
-                                                    on_grade=lambda g: prog(0.5 + 0.5 * g))
+                                                    log=lambda m: None, rotate=r['rotate'],
+                                                    clean_audio=o.get('clean', True))
                     finally:
                         sys.stdout = sys.__stdout__
                 else:
