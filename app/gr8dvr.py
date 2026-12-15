@@ -13,7 +13,7 @@ from tkinter import filedialog, messagebox, ttk
 if getattr(sys, 'frozen', False):                      # bundled ffmpeg/ffprobe/ffplay live in the unpack dir
     os.environ['PATH'] = sys._MEIPASS + os.pathsep + os.environ.get('PATH', '')
 
-from gr8core import VERSION, convert, firmware, importer, legal, library, looks, sound, vendor  # noqa: E402
+from gr8core import VERSION, convert, firmware, importer, legal, library, looks, sound, vendor, weave  # noqa: E402
 import gr8w95 as w
 from gr8w95 import ACC, BEIGE, DK, F, FACE, FIELD, HI, LINK, LT, SH
 DIM = '#454a66'   # secondary text on the pearl face
@@ -33,6 +33,30 @@ def asset(name):
 def hms(s):
     s = int(s or 0)
     return f'{s // 3600}:{s // 60 % 60:02d}:{s % 60:02d}'
+
+
+def left(s):
+    """Time remaining in words: '45 s', '3 min 05 s', '1 h 04 min'."""
+    s = int(round(s))
+    if s < 60:
+        return f'{s} s'
+    if s < 3600:
+        return f'{s // 60} min {s % 60:02d} s'
+    return f'{s // 3600} h {s // 60 % 60:02d} min'
+
+
+def real_duration(path, info):
+    """Playing time of a clip. A Mini DVR AVI's header frame rate is derived from its audio at 16000 B/s, so with
+    31 kHz sound ffprobe reports ~4x too long: count the audio instead (it runs uninterrupted). Also tells whether
+    the file is a Mini DVR recording."""
+    d = (info or {}).get('duration') or 0
+    if not path.lower().endswith('.avi') or not weave.is_dvr_avi(path):
+        return d, False
+    try:
+        ch, rate, chunks = weave._avi_audio_chunks(path)
+        return (sum(sz for _, sz in chunks) / (2 * ch * rate) if rate and ch else d), True
+    except (OSError, TypeError, ValueError):
+        return d, True
 
 
 def guess_cards():
@@ -340,6 +364,7 @@ class ClipTab:
         self.quality = tk.StringVar(value=st.get('quality', 'High'))
         self.deint = tk.BooleanVar(value=True)
         self.use_looks = tk.BooleanVar(value=st.get('looks', True))
+        self.clean = tk.BooleanVar(value=st.get('clean_audio', True))
         self.overscan = tk.BooleanVar(value=True)
         self.keep576 = tk.BooleanVar(value=False)
         self.heading = tk.StringVar(value='Looking for your card…')
@@ -350,7 +375,7 @@ class ClipTab:
         self.dest = tk.StringVar()
         self._dest_update()
         self._build(page)
-        for v in (self.fmt, self.quality, self.deint, self.use_looks, self.overscan):
+        for v in (self.fmt, self.quality, self.deint, self.use_looks, self.overscan, self.clean):
             v.trace_add('write', lambda *_: (self._explain(), self._remember()))
         page.after(400, self.rescan)
         page.after(3000, self._watch_drives)
@@ -425,6 +450,7 @@ class ClipTab:
                      'colours.'),
                     ('Hide edge noise (recommended)', self.overscan,
                      'Trims the noisy analog edges a TV would hide, then scales back to full 4:3 PAL.'),
+                    ('Clean up the sound (recommended)', self.clean, convert.CLEAN_HELP),
                     ('Also save an untouched 576i master', self.keep576,
                      'An extra file with the original interlaced fields, no looks - for archiving.')):
                 r = tk.Frame(g)
@@ -458,6 +484,10 @@ class ClipTab:
                       'the matching colour look, also when you switched mid-recording. OFF = original colours.'
                       '\n\nHide edges: trims the noisy analog edges a TV would hide, then scales back to full '
                       '4:3.').pack(side='right')
+            r = tk.Frame(g)
+            r.pack(fill='x', pady=(3, 0))
+            w.Check(r, 'Mini DVR: clean up sound', self.clean).pack(side='left')
+            w.Help(r, convert.CLEAN_HELP).pack(side='right')
         g = w.group(row, 'Exact conversion settings for the selected clip')
         g.pack(side='left', fill='both', expand=True)
         eb = w.Bevel(g, 'sunken', bg=FIELD)
@@ -520,7 +550,7 @@ class ClipTab:
     def _remember(self):
         library.save_settings(**{f'{self.kind}_base': self.base.get(), f'{self.kind}_extra': self.extra,
                                  'fmt': self.fmt.get(), 'quality': self.quality.get(),
-                                 'looks': self.use_looks.get()})
+                                 'looks': self.use_looks.get(), 'clean_audio': self.clean.get()})
 
     def _dest_update(self):
         self.dest.set(library.dated_dir(self.base.get()) + os.sep)
@@ -697,6 +727,8 @@ class ClipTab:
                     r['info'] = convert.probe(r['path'])
                     r['when'] = library.recorded(r['path'], r['info'])
                     r['dvr'] = self.dvr or convert.is_dvr_fields(r['path'], r['info'])
+                    step = 'reading the sound'
+                    r['real_dur'], r['dvr_audio'] = real_duration(r['path'], r['info'])
                     if r['dvr']:
                         step = 'reading the look stamps'
                         try:
@@ -704,7 +736,8 @@ class ClipTab:
                         except Exception as e:               # noqa: BLE001 - looks are optional
                             library.log(f"stamps {r['path']}: {e!r}")
                             r['stamps'] = []
-                    self.cache[sig] = {k: r[k] for k in ('fp', 'info', 'when', 'dvr', 'stamps')}
+                    self.cache[sig] = {k: r[k] for k in ('fp', 'info', 'when', 'dvr', 'stamps', 'real_dur',
+                                                         'dvr_audio')}
                 prev = self.ledger.lookup(r['fp'])
                 r['state'] = 'old' if prev else 'new'
                 r['prev'] = prev
@@ -764,7 +797,8 @@ class ClipTab:
         when = r['when'].strftime('%d %b %y  %H:%M') if r['when'] else '— no date'
         self.tree.item(iid, image=self.box_on if r['tick'] else self.box_off,
                        tags=(r['state'],) + (('dvr',) if r.get('dvr') and r['state'] == 'new' else ()),
-                       values=(os.path.basename(r['path']), when, hms(i.get('duration')), self._type(r),
+                       values=(os.path.basename(r['path']), when, hms(r.get('real_dur', i.get('duration'))),
+                               self._type(r),
                                ROT_NAMES[r['rotate']], library.human_size(os.path.getsize(r['path'])), status))
         self._count()
         if iid in self.tree.selection():
@@ -773,7 +807,7 @@ class ClipTab:
     def _count(self):
         t = [r for r in self.rows.values() if r['tick']]
         size = sum(os.path.getsize(r['path']) for r in t if os.path.exists(r['path']))
-        dur = sum((r['info'] or {}).get('duration') or 0 for r in t)
+        dur = sum(r.get('real_dur') or (r['info'] or {}).get('duration') or 0 for r in t)
         self.status.set(f'{len(t)} ticked · {hms(dur)} · {library.human_size(size)}' if t else 'Nothing ticked yet.')
 
     # ------------------------------------------------ ticking
@@ -840,11 +874,13 @@ class ClipTab:
                        f"(as recorded) · {'TV-style edge crop' if self.overscan.get() else 'full frame'} → "
                        f"{ow}×{oh} 4:3\nLooks: {used if self.use_looks.get() else 'off (original colours)'}"
                        f"{' · ' + ROT_NAMES[r['rotate']] if r['rotate'] != '0°' else ''}\n"
-                       f"H.264 CRF 16, AAC 192 kbit/s 48 kHz, MP4\nSaved as: {name}_"
+                       f"H.264 CRF 16, AAC 192 kbit/s 48 kHz"
+                       f"{', ' + convert.CLEAN_DESC if self.clean.get() else ''}, MP4\nSaved as: {name}_"
                        f"{'GR8DVR' if self.use_looks.get() else 'original'}.mp4")
             else:
                 txt = convert.describe(r['info'], self.fmt.get(), self.quality.get(), r['rotate'],
-                                       self.deint.get(), r['path']).replace('\n', '  ·  ')
+                                       self.deint.get(), r['path'],
+                                       clean=self.clean.get() and bool(r.get('dvr_audio'))).replace('\n', '  ·  ')
                 txt += f'\nSaved as: {name}{convert.FORMATS[self.fmt.get()][0]}'
         self.explain.configure(state='normal')
         self.explain.delete('1.0', 'end')
@@ -857,7 +893,7 @@ class ClipTab:
     def on_scrub(self, v):
         iid, r = self.current()
         if r and r['info']:
-            d = r['info'].get('duration') or 0
+            d = r.get('real_dur') or r['info'].get('duration') or 0
             self.timepos.configure(text=f'{hms(v * d)} / {hms(d)}')
 
     def turn(self, d):
@@ -897,7 +933,9 @@ class ClipTab:
             return
         self.canvas.delete('frame')
         d = info.get('duration') or 0
-        self.timepos.configure(text=f'{hms(t)} / {hms(d)}')
+        iid, r = self.current()
+        rd = (r or {}).get('real_dur') or d                # a Mini DVR AVI's header time runs ~4x too long
+        self.timepos.configure(text=f'{hms(t * rd / d if d else t)} / {hms(rd)}')
         if not png:
             self.canvas.itemconfigure('msg', text='No picture (audio only or unreadable)')
             return
@@ -940,7 +978,8 @@ class ClipTab:
         self.helix.progress = 0
         out = library.dated_dir(self.base.get())
         opts = dict(fmt=self.fmt.get(), quality=self.quality.get(), deint=self.deint.get(),
-                    looks=self.use_looks.get(), overscan=self.overscan.get(), keep=self.keep576.get())
+                    looks=self.use_looks.get(), overscan=self.overscan.get(), keep=self.keep576.get(),
+                    clean=self.clean.get())
         threading.Thread(target=self._run, args=(jobs, out, opts), daemon=True).start()
 
     def cancel(self):
@@ -957,37 +996,58 @@ class ClipTab:
 
     def _run(self, jobs, out, o):
         from gr8core import procs
+        import time
         ok, errs, n = 0, [], len(jobs)
         os.makedirs(out, exist_ok=True)
+        # Work per clip for the overall estimate: its playing time, twice for Mini DVR D1 clips (weave + grade
+        # are two full encodes).
+        work = [max(1.0, r.get('real_dur') or (r['info'] or {}).get('duration') or 1) * (2 if r.get('dvr') else 1)
+                for _, r in jobs]
+        total, t_all = sum(work), time.monotonic()
         for k, (iid, r) in enumerate(jobs):
             name = os.path.basename(r['path'])
-            self.app.post(self.heading.set, f'Converting {k + 1} of {n}…')
+            self.app.post(self.heading.set, f'Converting {k + 1} of {n}')
             self.app.post(self.sub.set, name)
+            t_file, done_before, shown = time.monotonic(), sum(work[:k]), [0.0]
 
-            def prog(p, k=k, iid=iid):
+            def prog(p, k=k, iid=iid, name=name, t_file=t_file, done_before=done_before, shown=shown):
                 p = max(0.0, min(1.0, p))
-                self.helix.progress = (k + p) / n
-                self.app.post(self.bar.set, (k + p) / n)
+                frac = (done_before + p * work[k]) / total
+                self.helix.progress = frac
+                self.app.post(self.bar.set, frac, f'{int(frac * 100)} %')
                 self.app.post(self._set_status, iid, f'Converting {int(p * 100)}%')
+                now = time.monotonic()
+                if now - shown[0] < 1.0 and p < 1.0:          # the estimates: at most once a second
+                    return
+                shown[0] = now
+                el_file, el_all = now - t_file, now - t_all
+                eta_file = f'{left(el_file * (1 - p) / p)} left' if p > 0.02 and el_file > 3 else 'estimating time'
+                eta_all = f'{left(el_all * (1 - frac) / frac)} left' if frac > 0.01 and el_all > 3 else 'estimating time'
+                self.app.post(self.heading.set, f'Converting {k + 1} of {n} · {int(p * 100)} %')
+                self.app.post(self.sub.set, f'{name} · this clip: {eta_file}'
+                                            + (f' · all {n} clips: {eta_all}' if n > 1 else ''))
             prog(0)
             try:
                 stem = self._out_name(r)
                 if r.get('dvr'):
                     import re
-                    sys.stdout = _QWriter(lambda s: [prog(int(m) / 100 * 0.8) for m in re.findall(r'(\d+)%', s)[-1:]])
+                    # weave prints how many fields it has read (half the work), grading reports the other half
+                    sys.stdout = _QWriter(lambda s: [prog(int(m) / 100 * 0.5) for m in re.findall(r'(\d+)%', s)[-1:]])
                     try:
                         outs = importer.import_clip(r['path'], out, use_looks=o.get('looks', True),
                                                     overscan=o.get('overscan', True), keep_576i=o.get('keep', False),
                                                     out_name=self._free(out, stem, '_GR8DVR.mp4' if o.get('looks', True)
                                                                         else '_original.mp4'),
-                                                    log=lambda m: prog(0.85) if 'grading' in m else None,
-                                                    rotate=r['rotate'])
+                                                    log=lambda m: prog(0.5) if 'grading' in m else None,
+                                                    rotate=r['rotate'], clean_audio=o.get('clean', True),
+                                                    on_grade=lambda g: prog(0.5 + 0.5 * g))
                     finally:
                         sys.stdout = sys.__stdout__
                 else:
                     ext = convert.FORMATS[o['fmt']][0]
                     outs = [convert.convert(r['path'], out, o['fmt'], o['quality'], r['rotate'], o['deint'],
-                                            on_progress=prog, name=self._free(out, stem, ext), info=r['info'])]
+                                            on_progress=prog, name=self._free(out, stem, ext), info=r['info'],
+                                            clean_audio=o.get('clean', True))]
                 self.ledger.add(r['fp'], r['path'], outs)
                 r['state'], r['tick'] = 'done', False
                 r['prev'] = {'when': datetime.datetime.now().isoformat()}

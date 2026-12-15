@@ -14,3 +14,35 @@ g = looks.filter_graph(looks.segments([1] * 10 + [5] * 10 + [0] * 5))
 assert g.count('[0:v]trim') == 3 and 'concat=n=3' in g
 print('static tests ok:', fw['name'], fw['version'], len(fw['patches']), 'patches')
 firmware.build(b, 4, 0); print('build from bundled firmware ok')
+
+# Mini DVR sound: detection by its 12-bit samples in 32760-byte chunks, extraction, clean-up command
+import struct, tempfile, wave
+from gr8core import convert, weave
+
+
+def tiny_avi(path, sample):
+    """Minimal AVI holding one 32760-byte audio chunk (idx1 offsets from 'movi', as the DVR and ffmpeg write)."""
+    pcm = struct.pack('<h', sample) * (32760 // 2)
+    strh = b'strh' + struct.pack('<I', 56) + b'auds' + bytes(52)
+    strf = b'strf' + struct.pack('<I', 16) + struct.pack('<HHIIHH', 1, 1, 8000, 16000, 2, 16)
+    hdrl = b'LIST' + struct.pack('<I', 4 + len(strh) + len(strf)) + b'hdrl' + strh + strf
+    chunk = b'01wb' + struct.pack('<I', len(pcm)) + pcm
+    movi = b'LIST' + struct.pack('<I', 4 + len(chunk)) + b'movi' + chunk
+    idx1 = b'idx1' + struct.pack('<I', 16) + b'01wb' + struct.pack('<III', 16, 4, len(pcm))
+    body = b'AVI ' + hdrl + movi + idx1
+    open(path, 'wb').write(b'RIFF' + struct.pack('<I', len(body)) + body)
+
+
+with tempfile.TemporaryDirectory() as td:
+    dvr, other = os.path.join(td, 'dvr.avi'), os.path.join(td, 'other.avi')
+    tiny_avi(dvr, 0x1230)                                 # low 4 bits zero: 12-bit DVR samples
+    tiny_avi(other, 0x1234)
+    assert weave.is_dvr_avi(dvr) and not weave.is_dvr_avi(other), 'Mini DVR recognised by its 12-bit audio'
+    wav = weave.avi_audio(dvr, os.path.join(td, 'a.wav'))
+    with wave.open(wav) as wf:
+        assert wf.getnframes() == 16380 and struct.unpack('<h', wf.readframes(1))[0] == 0x1230, 'every sample kept'
+cmd = convert.command('in.avi', 'out.mp4', 'MP4 · H.264 (plays everywhere)', info={}, clean_wav='a.wav')
+assert cmd[cmd.index('-af') + 1] == convert.CLEAN_AF and cmd[cmd.index('-ar') + 1] == '48000'
+assert cmd[cmd.index('-map'):cmd.index('-map') + 4] == ['-map', '0:v:0', '-map', '1:a'], 'cleaned sound replaces the AVI audio'
+assert '-af' not in convert.command('in.avi', 'out.mp4', 'MP4 · H.264 (plays everywhere)', info={}), 'clean-up only when asked'
+print('Mini DVR sound clean-up ok')

@@ -13,8 +13,7 @@ is compared with the previous one shifted half a line down, half a line up and n
 whole recording (fields alternate, a repeated parity costs extra) picks top/bottom. Checked against WSS on PAL
 recordings: exact on clean ones, but it can slip in long stretches of repeated fields. Edge rows are left as recorded.
 Output is 720x480 (or 704x480), ~29.97 fps interlaced, top field first.
-Audio is taken from the AVI's own chunks at the rate in its header, minus the 4-byte length tag (F8 7F 00 00) the DVR
-writes at the start of every 32760-byte audio chunk (a click per chunk otherwise).
+Audio is taken from the AVI's own chunks at the rate in its header (the DVR writes it in 32760-byte chunks).
 
   weave.py                                      no arguments: pick the AVIs in a file dialog (makes both versions)
   weave.py PICT0024.AVI PICT0025.AVI            each one to NAME_576i.mp4 next to it (NAME_480i.mp4 for NTSC)
@@ -113,6 +112,76 @@ def pick_files():
         return []
 
 
+def _avi_audio_chunks(path):
+    """(channels, rate, [(offset, size), ...]) of the audio chunks (01wb) in idx1 order, read without loading the
+    whole recording; None if the file has no index or no audio stream."""
+    size = os.path.getsize(path)
+    with open(path, 'rb') as f:
+        head = f.read(1 << 16)
+        s, movi = head.find(b'strf', head.find(b'auds')), head.find(b'movi') - 4
+        if head.find(b'auds') < 0 or s < 0 or movi < 0:
+            return None
+        ch, rate = struct.unpack('<HI', head[s + 10:s + 16])
+        tail_n = min(size, 8 << 20)
+        f.seek(size - tail_n)
+        tail = f.read()
+        i = tail.rfind(b'idx1')
+        if i < 0:
+            return None
+        n = struct.unpack('<I', tail[i + 4:i + 8])[0]
+        if i + 8 + n > len(tail):                         # a very long recording: the index starts further back
+            f.seek(size - tail_n + i)
+            tail, i = f.read(8 + n), 0
+        entries = [struct.unpack('<4sIII', tail[k:k + 16]) for k in range(i + 8, i + 8 + n - 15, 16)]
+        if not entries:
+            return None
+        # idx1 offsets: the DVR counts from 4 bytes before 'movi', most writers from 'movi' itself, a few from the
+        # file start. Take the base where the first entry really points at its chunk id.
+        cid0, _, off0, _ = entries[0]
+        base = None
+        for b in (movi, movi + 4, 0):
+            f.seek(b + off0)
+            if f.read(4) == cid0:
+                base = b
+                break
+        if base is None:
+            return None
+    chunks = [(base + off + 8, sz) for cid, _, off, sz in entries if cid == b'01wb']
+    return ch, rate, chunks
+
+
+def is_dvr_avi(path):
+    """True for a Mini DVR recording (stock or GR8DVR firmware): audio in 32760-byte chunks of 12-bit samples
+    (the low 4 bits of every 16-bit sample are zero)."""
+    try:
+        r = _avi_audio_chunks(path)
+        if not r or not r[2] or r[2][0][1] != 32760:
+            return False
+        with open(path, 'rb') as f:
+            f.seek(r[2][0][0])
+            raw = f.read(32760)
+        return len(raw) == 32760 and not any(raw[k] & 0x0F for k in range(0, 32760, 2))
+    except (OSError, struct.error):
+        return False
+
+
+def avi_audio(path, out):
+    """PCM of all 01wb chunks (idx1 order) as the WAV file out; None if there is no audio. (Earlier versions read
+    every chunk 4 bytes early, took the chunk's size field for a 'length tag' to remove, and lost the chunk's last
+    two samples.)"""
+    import numpy as np
+    r = _avi_audio_chunks(path)
+    if not r or not r[2]:
+        return None
+    ch, rate, chunks = r
+    with open(path, 'rb') as f, wave.open(out, 'wb') as w_:
+        w_.setnchannels(ch); w_.setsampwidth(2); w_.setframerate(rate)
+        for off, sz in chunks:
+            f.seek(off)
+            w_.writeframes(np.frombuffer(f.read(sz), '<i2').tobytes())
+    return out
+
+
 def convert(src, dst, args):
     import numpy as np
     if not os.path.isfile(src):
@@ -156,31 +225,6 @@ def convert(src, dst, args):
     # BT.601: the 704 active pixels are the 4:3 (or 16:9) picture, so the 8-px padding keeps the same pixel aspect
     sar = ('40/33' if ntsc else '16/11') if args.widescreen else ('10/11' if ntsc else '12/11')
     x0 = (W - w) // 2
-
-    def avi_audio(path, tmpdir):
-        """PCM of all 01wb chunks (idx1 order) with the per-chunk length tag removed, as a WAV file; None if no audio."""
-        d = open(path, 'rb').read()
-        i = d.rfind(b'idx1')
-        s = d.find(b'strf', d.find(b'auds'))
-        if i < 0 or s < 0:
-            return None
-        ch, rate = struct.unpack('<HI', d[s + 10:s + 16])
-        movi = d.find(b'movi') - 4
-        n = struct.unpack('<I', d[i + 4:i + 8])[0]
-        parts = []
-        for k in range(i + 8, i + 8 + n, 16):
-            cid, _, off, sz = struct.unpack('<4sIII', d[k:k + 16])
-            if cid == b'01wb':
-                a = np.frombuffer(d[movi + off + 8:movi + off + 8 + sz], '<i2').copy()
-                if len(a) > 2 and a[0] == 0x7FF8 and a[1] == 0:
-                    a[:2] = a[2]
-                parts.append(a)
-        if not parts:
-            return None
-        out = os.path.join(tmpdir, 'audio.wav')
-        with wave.open(out, 'wb') as w_:
-            w_.setnchannels(ch); w_.setsampwidth(2); w_.setframerate(rate); w_.writeframes(np.concatenate(parts).tobytes())
-        return out
 
     def is_top(y):
         return np.abs(y[0, 16:w - 24].astype(np.int16) - y[1, 16:w - 24]).mean() > args.wss
@@ -227,6 +271,8 @@ def convert(src, dst, args):
     else:
         venc = ['-c:v', 'libx264', '-crf', args.crf, '-preset', 'slow', '-pix_fmt', 'yuv420p']
         aenc = ['-c:a', 'aac', '-b:a', '128k']
+    if getattr(args, 'pcm', False):                       # intermediate for the importer: keep the sound untouched
+        aenc = ['-c:a', 'pcm_s16le']
     if args.bob:
         vf, flags = f'setfield=tff,bwdif=mode=send_field:parity=tff,setsar={sar}', []
     else:
@@ -241,7 +287,7 @@ def convert(src, dst, args):
         print('  finding the field order from the picture...', flush=True)
     parity = None if use_wss else picture_parity(src)
     tmp = tempfile.TemporaryDirectory()
-    audio = avi_audio(src, tmp.name) or src
+    audio = avi_audio(src, os.path.join(tmp.name, 'audio.wav')) or src
     dec = subprocess.Popen(['ffmpeg', '-v', 'error', '-i', src, *dvf, '-f', 'rawvideo', '-pix_fmt', 'yuv422p', '-'],
                            stdout=subprocess.PIPE)
     enc = subprocess.Popen(['ffmpeg', '-v', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'yuv422p', '-s', f'{W}x{H}',

@@ -218,14 +218,15 @@ class Help(tk.Canvas):
 
 
 class Progress(tk.Canvas):
-    """Segmented Win95 progress bar."""
+    """Segmented Win95 progress bar, with an optional caption in the middle (e.g. '42 %')."""
     def __init__(self, parent, width=300, height=20):
         super().__init__(parent, width=width, height=height, bg=FACE, highlightthickness=0, bd=0)
-        self.value = 0.0
+        self.value, self.text = 0.0, ''
         self.bind('<Configure>', lambda e: self.draw())
 
-    def set(self, v):
-        self.value = max(0.0, min(1.0, v)); self.draw()
+    def set(self, v, text=''):
+        self.value, self.text = max(0.0, min(1.0, v)), text
+        self.draw()
 
     def draw(self):
         self.delete('all')
@@ -239,6 +240,10 @@ class Progress(tk.Canvas):
         for i in range(n):
             x = 3 + i * (seg + gap)
             self.create_rectangle(x, 3, x + seg - 1, h - 4, fill=ACC, outline=ACC)
+        if self.text:                                     # white halo: readable on the blue segments and the grey
+            for dx, dy in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                self.create_text(w // 2 + dx, h // 2 + dy, text=self.text, fill=HI, font=F['bold'])
+            self.create_text(w // 2, h // 2, text=self.text, fill=DK, font=F['bold'])
 
 
 class Slider(tk.Canvas):

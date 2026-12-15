@@ -1,7 +1,7 @@
 """General media converter (any ffmpeg-readable video -> MP4/MOV/MKV/GIF/audio), rotate, preview frames."""
-import json, os
+import json, os, shutil, tempfile
 import subprocess as _sp
-from . import procs
+from . import procs, weave
 
 _NOWIN = {'creationflags': 0x08000000} if os.name == 'nt' else {}   # previews are not cancellable jobs
 
@@ -22,6 +22,17 @@ FORMATS = {   # label: (extension, video args, audio args, description)
     'MP3 · audio only': ('.mp3', ['-vn'], ['-c:a', 'libmp3lame', '-b:a', '256k'], 'Just the sound.'),
 }
 QUALITY = {'High': '16', 'Medium': '20', 'Small': '24'}
+# Mini DVR sound clean-up. The DVR's 12-bit audio input is overdriven by a camcorder's line-level output (a third of
+# the samples can sit flat at full scale): adeclip rebuilds the flattened peaks, highpass removes the DC offset and
+# rumble, loudnorm brings the level to -16 LUFS with a -1.5 dBFS true-peak ceiling so AAC no longer overshoots.
+# loudnorm resamples to 192 kHz internally: always pair it with -ar 48000.
+CLEAN_AF = 'adeclip,highpass=f=25,loudnorm=I=-16:TP=-1.5:LRA=11'
+CLEAN_DESC = 'Mini DVR clean-up (clipped peaks rebuilt, DC removed, level -16 LUFS)'
+CLEAN_HELP = ("The Mini DVR's sound input is made for a small FPV microphone: a camcorder's audio output overdrives "
+              'it, so loud parts come out flattened and harsh.\n\nON: rebuilds the flattened peaks, removes the '
+              'rumble and brings the volume to a normal level (-16 LUFS) without crackles.\nOFF: the sound exactly as recorded.\n\n'
+              "Best results: lower the camcorder's audio level going into the DVR (headphone output with the "
+              'volume down, or an attenuator cable).')
 
 
 class ProbeError(Exception):
@@ -75,11 +86,16 @@ def vfilters(info, rotate='0°', deinterlace=True, gif=False):
     return ','.join(f)
 
 
-def command(src, dst, fmt, quality='High', rotate='0°', deinterlace=True, info=None):
+def command(src, dst, fmt, quality='High', rotate='0°', deinterlace=True, info=None, clean_wav=None):
+    """clean_wav: the clip's sound pulled out of a Mini DVR AVI (weave.avi_audio) as a WAV; it replaces the file's
+    own audio and gets the CLEAN_AF clean-up."""
     ext, vargs, aargs, _ = FORMATS[fmt]
     gif = ext == '.gif'
     vf = vfilters(info, rotate, deinterlace, gif)
     cmd = ['ffmpeg', '-hide_banner', '-v', 'error', '-y', '-i', src]
+    if clean_wav and not gif:
+        cmd += ['-i', clean_wav] + (['-map', '1:a'] if ext == '.mp3' else ['-map', '0:v:0', '-map', '1:a'])
+        aargs = ['-af', CLEAN_AF] + aargs + ['-ar', '48000']
     if ext == '.mp3':
         return cmd + vargs + aargs + ['-progress', 'pipe:1', '-nostats', dst]
     if vf:
@@ -92,7 +108,10 @@ def command(src, dst, fmt, quality='High', rotate='0°', deinterlace=True, info=
     return cmd + vargs + aargs + extra + ['-progress', 'pipe:1', '-nostats', dst]
 
 
-def convert(src, out_dir, fmt, quality='High', rotate='0°', deinterlace=True, on_progress=None, name=None, info=None):
+def convert(src, out_dir, fmt, quality='High', rotate='0°', deinterlace=True, on_progress=None, name=None, info=None,
+            clean_audio=False):
+    """clean_audio: for a Mini DVR recording (weave.is_dvr_avi), run the CLEAN_AF clean-up on its sound; other
+    clips are left as they are."""
     info = info or probe(src)
     if info is None:
         raise RuntimeError('not a media file ffmpeg can read')
@@ -101,18 +120,26 @@ def convert(src, out_dir, fmt, quality='High', rotate='0°', deinterlace=True, o
     if os.path.abspath(dst) == os.path.abspath(src):
         dst = os.path.splitext(dst)[0] + '_converted' + ext
     os.makedirs(out_dir, exist_ok=True)
-    p = procs.Popen(command(src, dst, fmt, quality, rotate, deinterlace, info), stdout=procs.PIPE,
-                    stderr=procs.PIPE, text=True)
-    dur = info['duration'] or 1
-    for line in p.stdout:
-        if line.startswith('out_time_us=') and on_progress:
-            try:
-                on_progress(min(1.0, int(line.split('=')[1]) / 1e6 / dur))
-            except ValueError:
-                pass
-    err = p.stderr.read()
-    rc = p.wait()
-    procs._live.discard(p)
+    tmp = clean_wav = None
+    try:
+        if clean_audio and ext != '.gif' and weave.is_dvr_avi(src):
+            tmp = tempfile.mkdtemp(prefix='gr8dvr_')
+            clean_wav = weave.avi_audio(src, os.path.join(tmp, 'audio.wav'))
+        p = procs.Popen(command(src, dst, fmt, quality, rotate, deinterlace, info, clean_wav), stdout=procs.PIPE,
+                        stderr=procs.PIPE, text=True)
+        dur = info['duration'] or 1
+        for line in p.stdout:
+            if line.startswith('out_time_us=') and on_progress:
+                try:
+                    on_progress(min(1.0, int(line.split('=')[1]) / 1e6 / dur))
+                except ValueError:
+                    pass
+        err = p.stderr.read()
+        rc = p.wait()
+        procs._live.discard(p)
+    finally:
+        if tmp:
+            shutil.rmtree(tmp, ignore_errors=True)
     if procs.cancelled:
         if os.path.exists(dst):
             os.remove(dst)
@@ -146,8 +173,8 @@ def is_dvr_fields(path, info):
                 and info.get('width') == 704 and info.get('height') in (288, 240))
 
 
-def describe(info, fmt, quality, rotate, deinterlace, path=''):
-    """Plain-language list of exactly what will happen to this clip."""
+def describe(info, fmt, quality, rotate, deinterlace, path='', clean=False):
+    """Plain-language list of exactly what will happen to this clip. clean: a Mini DVR recording, sound clean-up on."""
     if not info:
         return 'Reading the clip…'
     if is_dvr_fields(path, info):
@@ -167,12 +194,13 @@ def describe(info, fmt, quality, rotate, deinterlace, path=''):
     if ext == '.gif':
         lines.append('Output: GIF, 480 px wide, 15 fps, optimised palette, no sound')
     elif ext == '.mp3':
-        lines.append('Output: MP3 256 kbit/s, sound only')
+        lines.append('Output: MP3 256 kbit/s, sound only' + (f' · {CLEAN_DESC}' if clean else ''))
     else:
         codec = {'libx264': 'H.264', 'libx265': 'H.265 (HEVC)', 'prores_ks': 'ProRes 422 HQ'}[vargs[1]]
         q = f", quality CRF {QUALITY[quality]} ({quality.lower()})" if vargs[1] != 'prores_ks' else ''
         lines.append(f'Video: {codec}{q}, same resolution')
-        lines.append('Audio: ' + {'.mov': 'uncompressed PCM', '.mkv': 'lossless FLAC'}.get(ext, 'AAC 192 kbit/s'))
+        lines.append('Audio: ' + {'.mov': 'uncompressed PCM', '.mkv': 'lossless FLAC'}.get(ext, 'AAC 192 kbit/s')
+                     + (f', {CLEAN_DESC}' if clean else ''))
         lines.append(f'Container: {ext[1:].upper()}' + (' with fast-start (plays while downloading)'
                                                         if ext in ('.mp4', '.mov') else ''))
     return '\n'.join(lines)
