@@ -32,12 +32,12 @@ def import_clip(src, dst_dir, use_looks=True, overscan=True, keep_576i=False, lo
         p50 = looks.fps_mode(st) == 1
         mid = os.path.join(tmpdir, name + ('_p50.mp4' if p50 else '_i25.mp4'))
         log(f'{name}: weaving fields -> {"50p/60p smooth" if p50 else "25p/30p cinematic"}')
-        weave.convert(src, mid, weave_args(p50))
+        field_rate = weave.convert(src, mid, weave_args(p50)) or 50.0
         if keep_576i:
             log(f'{name}: 576i master')
             master = os.path.join(dst_dir, stem + '_576i.mp4')
             weave.convert(src, master, weave_args(False))
-        segs = looks.segments([p for _, p in st]) if use_looks else [(0.0, None, 0)]
+        segs = looks.segments([p for _, p in st], rate=field_rate) if use_looks else [(0.0, None, 0)]
         for a, b, p in segs:
             if b is not None:
                 log(f'  {a:7.2f}s - {b:7.2f}s  preset {p} {looks.LOOKS[p][0]}')

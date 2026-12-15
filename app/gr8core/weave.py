@@ -255,8 +255,12 @@ def convert(src, dst, args):
     out = np.empty(W * H * 2, np.uint8)
     Y = out[:W * H].reshape(H, W); U = out[W * H:W * H * 3 // 2].reshape(H, W // 2); V = out[W * H * 3 // 2:].reshape(H, W // 2)
     Y[:] = 16; U[:] = 128; V[:] = 128                     # black side borders (8 px each side)
-    n = woven = skipped = 0
+    n = woven = skipped = padded = 0
     pending = None                                        # a top field waiting for its bottom field
+    last = None                                           # the previous woven frame (bytes)
+    # Sync: the audio runs on uninterrupted, so every woven frame goes to the output slot of its top field
+    # (field index // 2) and the slots of skipped fields repeat the previous frame. Without this each stray field
+    # pair pulled the rest of the picture 1/25 s ahead of the sound (several seconds on clips the parity slips on).
     shown = time.monotonic()
     try:
         while True:
@@ -271,20 +275,29 @@ def convert(src, dst, args):
             if (is_top(y) if parity is None else parity[n - 1]):
                 if pending is not None:
                     skipped += 1                          # two top fields in a row: drop the older one
-                pending = (y.copy(), u.copy(), v.copy())
+                pending = (y.copy(), u.copy(), v.copy(), n - 1)
                 continue
             if pending is None:
                 skipped += 1                              # bottom field without a top field before it
                 continue
-            ty, tu, tv = pending
+            ty, tu, tv, top_idx = pending
             pending = None
             Y[0::2, x0:x0 + w], U[0::2, x0 // 2:(x0 + w) // 2], V[0::2, x0 // 2:(x0 + w) // 2] = ty, tu, tv
             Y[1::2, x0:x0 + w], U[1::2, x0 // 2:(x0 + w) // 2], V[1::2, x0 // 2:(x0 + w) // 2] = y, u, v
             for row in () if ntsc else (0, H - 2, H - 1):  # WSS line; last row of each field (half line / blanking):
                 src_row = row + 2 if row == 0 else row - 2  # repeat the neighbouring row of the same field (black rows
                 Y[row] = Y[src_row]; U[row] = U[src_row]; V[row] = V[src_row]  # make deinterlacers flicker at the edge)
-            enc.stdin.write(out.tobytes())
+            cur = out.tobytes()
+            while woven + padded < top_idx // 2:          # fill the time of skipped fields
+                enc.stdin.write(last or cur)
+                padded += 1
+            enc.stdin.write(cur)
+            last = cur
             woven += 1
+        if last is not None:
+            while woven + padded < n // 2:                # stray fields at the very end: keep the full length
+                enc.stdin.write(last)
+                padded += 1
         enc.stdin.close()
     except BrokenPipeError:
         pass
@@ -296,7 +309,9 @@ def convert(src, dst, args):
         raise Failed(f'no complete frames could be woven from {n} fields - the top and bottom half-pictures '
                      f'could not be told apart. Please send this clip to Buzco support.')
     print(f'  done: {n} fields -> {woven} frames {W}x{H} '
-          f'({f"{H}p{round(fps)} deinterlaced" if args.bob else "interlaced tff"}), {skipped} stray fields skipped')
+          f'({f"{H}p{round(fps)} deinterlaced" if args.bob else "interlaced tff"}), {skipped} stray fields skipped'
+          + (f', {padded} frames repeated to keep the sound in sync' if padded else ''))
+    return fps
 
 
 def main():
