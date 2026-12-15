@@ -1,2 +1,2 @@
 """GR8DVR core: firmware patcher, importer (weave + looks + overscan)."""
-VERSION = '1.0.4'
+VERSION = '1.0.5'
