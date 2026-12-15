@@ -556,12 +556,23 @@ class Helix(Backdrop):
         return st_[-1][1]
 
     def _anim(self):
+        """One frame, then the next one only after Tk has been idle: a frame can cost more than the 40 ms period
+        (Tk 9 under XWayland: ~200 ms), and back-to-back timers then starve the idle queue, so the window never
+        redraws or lays out (a blank page). Slow frames also stretch the period so the UI keeps most of the CPU."""
+        import time
+        t0 = time.perf_counter()
+        try:
+            self._frame()
+        finally:
+            delay = max(40, int((time.perf_counter() - t0) * 2000))
+            self.after(delay, lambda: self.after_idle(self._anim))
+
+    def _frame(self):
         import math
         self.t += 1
         if self.until and self.t >= self.until and self.state in ('ok', 'error'):
             self.state, self.until = 'idle', 0
         st = self.state
-        self.after(40, self._anim)
         if not self.winfo_ismapped() and self.t > 2:
             return
         self.delete('dna')
