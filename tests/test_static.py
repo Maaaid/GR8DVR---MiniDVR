@@ -57,5 +57,45 @@ assert accel.video('hevc', 'Small')['args'][:3] == ['-c:v', 'libx265', '-crf']
 assert accel._gpu_args('vaapi:/dev/dri/renderD128', 'h264', 'High')[:2] == ['-c:v', 'h264_vaapi']
 assert accel._gpu_args('amf', 'hevc', 'Medium')[:2] == ['-c:v', 'hevc_amf']
 assert accel._hw('vaapi:/dev/dri/renderD129')[1] == 'format=nv12,hwupload' and accel._hw('amf') == ([], '')
+accel.CONFIG['speed'] = 'Fastest (larger files)'
+assert accel.video('h264', 'High')['args'][5] == 'superfast'
+nv = accel._gpu_args('nvenc', 'h264', 'High')
+assert nv[nv.index('-preset') + 1] == 'p1' and 'speed' in accel._gpu_args('amf', 'h264', 'High')
 accel.load({})
+assert accel._gpu_args('nvenc', 'h264', 'High')[3] == 'p5', 'Balanced = the previous NVENC preset'
 print('advanced settings ok')
+
+# Recent AVI videos: found by arrival date, newest first, old and tiny files skipped, nothing written
+import tempfile, time as _t
+from gr8core import library
+with tempfile.TemporaryDirectory() as d:
+    sub = os.path.join(d, 'card copy')
+    os.makedirs(sub)
+    for n in ('PICT0001.AVI', 'PICT0002.AVI', 'notes.txt'):
+        with open(os.path.join(sub, n), 'wb') as fh:
+            fh.write(b'\0' * 100000)
+    with open(os.path.join(d, 'tiny.avi'), 'wb') as fh:
+        fh.write(b'\0' * 10)
+    got = library.recent_files([(d, 2)], ('.avi',), 3600)
+    assert sorted(os.path.basename(g[0]) for g in got) == ['PICT0001.AVI', 'PICT0002.AVI'], got
+    assert library.recent_files([(d, 0)], ('.avi',), 3600) == [], 'depth limit'
+    class St:                                         # a clip copied 2 h ago (mtime and ctime both old)
+        st_mtime = st_ctime = _t.time() - 7200
+    assert library.arrived(St) < _t.time() - 3600
+    class Fut:                                        # Mini DVR clock-less date in 2030, copied 2 h ago
+        st_mtime, st_ctime = _t.time() + 4 * 365 * 86400, _t.time() - 7200
+    assert abs(library.arrived(Fut) - Fut.st_ctime) < 1, 'future dates ignored'
+print('recent AVI ok')
+
+# Result size estimate: Mini DVR close to the real 364 MB (CPU) / 586 MB (GPU) of a 231 s clip; smaller settings shrink
+i = {'duration': 231.2, 'width': 640, 'height': 480, 'fps': '25/1'}
+h264 = 'MP4 · H.264 (plays everywhere)'
+cpu = convert.estimate(i, h264, dvr=True, duration=231.2)
+assert 330e6 < cpu < 420e6 and 530e6 < convert.estimate(i, h264, dvr=True, duration=231.2, gpu=True) < 650e6
+hd = {'duration': 60, 'width': 1920, 'height': 1080, 'fps': '25/1', 'interlaced': True}
+big = convert.estimate(hd, h264, size=17e6 / 8 * 60)
+assert big <= 17e6 / 8 * 60 * 1.4, 'never far above the source'
+assert convert.estimate(hd, h264, 'Small', size=17e6 / 8 * 60) < big and convert.estimate(hd, 'MP4 · H.265 (half the size)') < convert.estimate(hd, h264)
+assert convert.estimate({}, h264) == 0 and convert.free_space('/no/such/folder/at/all') is not None
+print('size estimate ok')
+

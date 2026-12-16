@@ -15,6 +15,10 @@ if getattr(sys, 'frozen', False):                      # bundled ffmpeg/ffprobe/
 
 from gr8core import VERSION, accel, convert, firmware, importer, legal, library, looks, procs, sound, vendor, weave  # noqa: E402
 import gr8w95 as w
+try:                                                     # drag and drop from the file manager (optional package)
+    from tkinterdnd2 import DND_FILES, TkinterDnD
+except Exception:                                        # noqa: BLE001
+    TkinterDnD = DND_FILES = None
 from gr8w95 import ACC, BEIGE, DK, F, FACE, FIELD, HI, LINK, LT, SH
 DIM = '#454a66'   # secondary text on the pearl face
 OKC = '#1b6b55'   # success text
@@ -206,6 +210,13 @@ class App:
         root.geometry('1000x720')
         root.minsize(960, 690)
         _ttk_style(root)
+        self.dnd = False
+        if TkinterDnD:
+            try:
+                TkinterDnD._require(root)
+                self.dnd = True
+            except Exception as e:                       # noqa: BLE001 - no drag and drop, everything else works
+                library.log(f'drag and drop off: {e!r}')
         self._menu()
         self._header()
         self.tabs = w.Tabs(root)
@@ -236,6 +247,12 @@ class App:
         f = tk.Menu(m, tearoff=0)
         f.add_command(label='Add videos…', command=lambda: (self.tabs.select(0), self.converter.add_files()))
         f.add_command(label='Rescan cards', command=lambda: self.converter.rescan())
+        f.add_command(label='AVI videos copied in the last hour…',
+                      command=lambda: (self.tabs.select(0), self.converter.show_recent()))
+        f.add_separator()
+        f.add_command(label='Open the folder with my converted videos', command=lambda: self.converter.open_dest())
+        f.add_command(label='Open my Downloads folder',
+                      command=lambda: library.open_folder(library.user_dir('DOWNLOAD')))
         f.add_separator()
         f.add_command(label='Exit', command=self.root.destroy)
         m.add_cascade(label='File', menu=f, underline=0)
@@ -347,6 +364,8 @@ class App:
                                 animation=anim.get())
             self._apply_advanced()
             library.save_settings(**accel.saved())
+            if self.converter.speed.get() != speed.get():   # the same choice as on the main screen
+                self.converter.speed.set(speed.get())
             self.converter._explain()
 
         def row(parent, label, widget_fn, tip):
@@ -367,10 +386,7 @@ class App:
             'Mac: VideoToolbox.\n\nEvery card is tested before use; if it fails, the processor takes over.')
         gd = made['gd']
         tk.Label(g, textvariable=found, anchor='w', justify='left', fg=SH).pack(fill='x', pady=(0, 4))
-        row(g, 'Processor speed:', lambda r: w.Dropdown(r, speed, accel.SPEEDS, width=44, command=save),
-            'Only used when the processor encodes.\n\nBalanced: same picture and file size as Best quality, '
-            'about 40% faster.\nFast: about 70% faster, a very slightly softer picture.\n'
-            'Best quality: the slowest, for the last bit of detail.')
+        row(g, 'Speed:', lambda r: w.Dropdown(r, speed, accel.SPEEDS, width=44, command=save), SPEED_HELP)
         row(g, 'Processor cores:', lambda r: w.Dropdown(r, cores, accel.THREADS, width=44, command=save),
             f'This computer has {os.cpu_count() or "?"} logical cores.\n\nAll cores: fastest. Leave cores free '
             'to keep working comfortably during a long conversion (it then takes a little longer).')
@@ -414,11 +430,15 @@ class App:
         w.Button(b, 'Test again', lambda: detect(True)).pack(side='left')
         w.Button(b, 'Defaults', defaults).pack(side='left', padx=6)
         w.Button(b, 'OK', t.destroy, default=True).pack(side='right')
-        t.update_idletasks()                                 # centre it on the main window
+        self.center(t)
+        detect()
+
+    def center(self, t):
+        """Put a dialog in the middle of the main window."""
+        t.update_idletasks()
         r = self.root
         t.geometry(f'+{r.winfo_rootx() + max(0, (r.winfo_width() - t.winfo_reqwidth()) // 2)}'
                    f'+{r.winfo_rooty() + max(0, (r.winfo_height() - t.winfo_reqheight()) // 3)}')
-        detect()
 
     # --- background jobs talk to the UI through this queue
     def post(self, fn, *a):
@@ -434,7 +454,8 @@ class App:
         self.root.after(60, self._poll)
 
 
-def open_folder(path):
+def open_file(path):
+    """Open a file with its default program (the player, when ffplay is missing)."""
     if os.name == 'nt':
         os.startfile(path)                               # noqa: S606
     elif sys.platform == 'darwin':
@@ -445,6 +466,15 @@ def open_folder(path):
 
 # ---------------------------------------------------------------- Import & Convert (camcorders, cameras, Mini DVR)
 ROT_STEPS = ['0°', '90° ⟳', '180°', '90° ⟲']
+SPEED_HELP = ('How fast GR8DVR converts. Faster = the computer is busy for less time, the file is a bit larger '
+              'and the picture very slightly softer.\n\n'
+              'Best quality: the slowest, for the last bit of detail.\n'
+              'Balanced: same picture as Best quality, about 40% faster.\n'
+              'Fast: about 3x faster than Best quality.\n'
+              'Fastest: about 5x faster, larger files - great for a quick look or a small computer.\n\n'
+              'With a graphics card (Options > Advanced settings) every choice is faster still; the speed '
+              'choice applies to NVIDIA, AMD on Windows and Intel Quick Sync cards too.')
+RECENT = {'last hour': 3600, 'last 3 hours': 3 * 3600, 'last 24 hours': 86400, 'last 7 days': 7 * 86400}
 ROT_NAMES = {'0°': 'Normal', '90° ⟳': 'Right 90°', '180°': '180°', '90° ⟲': 'Left 90°'}
 
 
@@ -472,8 +502,14 @@ class ClipTab:
         self.deint = tk.BooleanVar(value=True)
         self.use_looks = tk.BooleanVar(value=st.get('looks', True))
         self.clean = tk.BooleanVar(value=st.get('clean_audio', True))
+        self.speed = tk.StringVar(value=accel.CONFIG['speed'])
+        self.speed.trace_add('write', lambda *_: self._speed())
+        self.auto_tick, self.recent_win = set(), None
+        self.view = tk.StringVar(value='src')                # preview: 'src' original clip | 'out' converted video
+        self.view.trace_add('write', lambda *_: self.load_preview())
         self.overscan = tk.BooleanVar(value=True)
         self.keep576 = tk.BooleanVar(value=False)
+        self.keep576.trace_add('write', lambda *_: self._count())
         self.heading = tk.StringVar(value='Looking for your card…')
         self.sub = tk.StringVar(value='')
         self.source_txt = tk.StringVar(value='Looking…')
@@ -483,7 +519,7 @@ class ClipTab:
         self._dest_update()
         self._build(page)
         for v in (self.fmt, self.quality, self.deint, self.use_looks, self.overscan, self.clean):
-            v.trace_add('write', lambda *_: (self._explain(), self._remember()))
+            v.trace_add('write', lambda *_: (self._explain(), self._remember(), self._count()))
         page.after(400, self.rescan)
         page.after(3000, self._watch_drives)
 
@@ -512,21 +548,26 @@ class ClipTab:
         r = tk.Frame(g)
         r.grid(row=0, column=2, sticky='e')
         w.Button(r, 'Rescan', self.rescan).pack(side='left')
+        w.Button(r, 'Recent AVI…', self.show_recent, width=90).pack(side='left', padx=(4, 0))
         w.Button(r, 'Pick folder…', self.pick_folder, width=90).pack(side='left', padx=(4, 0))
         if not self.dvr:
             w.Button(r, 'Add files…', self.add_files).pack(side='left', padx=(4, 0))
+        w.Button(r, 'Open', self.open_source, width=54).pack(side='left', padx=(4, 0))
         w.Help(r, 'Pick where the clips come from in the list on the left: everything GR8DVR found, '
                   'one card, or a folder you picked.\n\nGR8DVR finds your card by itself: '
                   + ('Mini DVR cards (PICT*.AVI). ' if self.dvr else
                      'Mini DVR cards (PICT*.AVI), AVCHD camcorders (PRIVATE\\AVCHD) and camera cards (DCIM). ')
                   + 'Plug the card or camcorder in and it shows up within a few seconds.\n\n'
                   'Somewhere else (a backup, Google Drive, a USB disk)? Use Pick folder… - it is shown on '
-                  'its own, and GR8DVR remembers it for next time.').pack(side='left', padx=(6, 0))
+                  'its own, and GR8DVR remembers it for next time.\n\nRecent AVI…: the AVI videos you copied to this '
+                  'computer in the last hour (Downloads, Desktop, Videos…), ready to add in one click.\n\n'
+                  'Open: shows the selected clip\'s folder in your file manager.').pack(side='left', padx=(6, 0))
         tk.Label(g, text='Save to:', font=F['bold']).grid(row=1, column=0, sticky='w', pady=(4, 0))
         w.Field(g, self.dest, width=10).grid(row=1, column=1, sticky='ew', pady=(4, 0))
         r = tk.Frame(g)
         r.grid(row=1, column=2, sticky='e', pady=(4, 0))
         w.Button(r, 'Change…', self.pick_base).pack(side='left', padx=(4, 0))
+        w.Button(r, 'Open', self.open_dest, width=54).pack(side='left', padx=(4, 0))
         w.Help(r, 'Every import day gets its own folder named with the date, inside the folder you choose '
                   '(a Google Drive / OneDrive folder works great - clips sync to your phone).\n\n'
                   'Files are named by when they were filmed, e.g. 2026-11-11_14-32-05_00425.mp4, so they '
@@ -535,7 +576,7 @@ class ClipTab:
         # bottom first, so the buttons are never pushed off a small screen
         bot = tk.Frame(page)
         bot.pack(side='bottom', fill='x', pady=(6, 0))
-        w.Button(bot, 'Open Folder', self.open_dest, width=96).pack(side='right')
+        w.Button(bot, 'Open saved videos', self.open_dest, width=120).pack(side='right')
         self.cancel_b = w.Button(bot, 'Cancel', self.cancel, width=96)
         self.cancel_b.pack(side='right', padx=4)
         self.go = w.Button(bot, 'Convert' if not self.dvr else 'Import', self.start, width=120, default=True,
@@ -564,6 +605,11 @@ class ClipTab:
                 r.pack(fill='x', pady=1)
                 w.Check(r, text, var).pack(side='left')
                 w.Help(r, tip).pack(side='right', padx=(8, 0))
+            r = tk.Frame(g)
+            r.pack(fill='x', pady=(3, 0))
+            tk.Label(r, text='Speed:', width=7, anchor='w').pack(side='left')
+            w.Dropdown(r, self.speed, accel.SPEEDS, width=26).pack(side='left')
+            w.Help(r, SPEED_HELP).pack(side='right', padx=(8, 0))
         else:
             r = tk.Frame(g)
             r.pack(fill='x')
@@ -573,6 +619,11 @@ class ClipTab:
             r.pack(fill='x', pady=(3, 0))
             tk.Label(r, text='Quality:', width=7, anchor='w').pack(side='left')
             w.Dropdown(r, self.quality, convert.QUALITY, width=26).pack(side='left')
+            r = tk.Frame(g)
+            r.pack(fill='x', pady=(3, 0))
+            tk.Label(r, text='Speed:', width=7, anchor='w').pack(side='left')
+            w.Dropdown(r, self.speed, accel.SPEEDS, width=26).pack(side='left')
+            w.Help(r, SPEED_HELP).pack(side='right')
             r = tk.Frame(g)
             r.pack(fill='x', pady=(3, 0))
             w.Check(r, 'Smooth interlaced footage', self.deint).pack(side='left')
@@ -621,6 +672,16 @@ class ClipTab:
         w.Button(r, 'Turn Left', lambda: self.turn(-1), width=82).pack(side='left')
         w.Button(r, 'Turn Right', lambda: self.turn(1), width=82).pack(side='left', padx=4)
         w.Button(r, 'Play', self.play, width=82).pack(side='left')
+        r = tk.Frame(g)
+        r.pack(fill='x', pady=(4, 0))
+        w.Check(r, 'Original', self.view, radio_value='src').pack(side='left')
+        w.Check(r, 'Converted', self.view, radio_value='out').pack(side='left', padx=(8, 0))
+        w.Button(r, 'Show file', self.show_file, width=82).pack(side='right')
+        w.Help(r, 'Original: the clip as it is on the card. Converted: the video GR8DVR made from it (after a '
+                  'conversion, or for a clip marked Imported) - Play plays the one you see.\n\n'
+                  'Show file: opens its folder in your file manager.\n\n'
+                  'Double-click a converted clip in the list to watch it in your usual video player.'
+                  ).pack(side='right', padx=(0, 6))
 
         g = w.group(body, 'Clips  |  tick the ones to convert')
         g.pack(side='left', fill='both', expand=True)
@@ -631,7 +692,9 @@ class ClipTab:
         w.Button(r, 'Untick all', lambda: self.tick_all(False)).pack(side='left')
         w.Help(r, 'Nothing is ticked at the start - tick the clips you want, or press Tick new for every clip '
                   'you haven\'t converted yet.\n\nGR8DVR remembers every clip it has converted (by its content, '
-                  'not its name): those show "Imported", so you never convert the same clip twice by accident.').pack(side='left', padx=6)
+                  'not its name): those show "Imported", so you never convert the same clip twice by accident.'
+                  + ('\n\nDrag videos or a folder from your file manager and drop them on the list to add them.'
+                     if self.app.dnd else '')).pack(side='left', padx=6)
         cols = ('clip', 'rec', 'len', 'type', 'orient', 'size', 'status')
         self.tree = ttk.Treeview(g, columns=cols, show='tree headings', selectmode='extended', height=4)
         heads = {'#0': ('', 30), 'clip': ('Clip', 90), 'rec': ('Recorded', 108), 'len': ('Length', 54),
@@ -652,6 +715,14 @@ class ClipTab:
         self.tree.bind('<Button-1>', self._tree_click, add='+')
         self.tree.bind('<<TreeviewSelect>>', lambda e: self.on_select())
         self.tree.bind('<space>', lambda e: self.toggle(self.tree.selection()))
+        self.tree.bind('<Double-1>', self._tree_double)
+        if self.app.dnd:
+            for wd in (self.tree, g):
+                wd.drop_target_register(DND_FILES)
+                wd.dnd_bind('<<DropEnter>>', lambda e: (self.status.set('Release to add these videos to the list'),
+                                                       e.action)[1])
+                wd.dnd_bind('<<DropLeave>>', lambda e: (self._count(), e.action)[1])
+                wd.dnd_bind('<<Drop>>', self._drop)
 
     # ------------------------------------------------ settings
     def _remember(self):
@@ -665,13 +736,234 @@ class ClipTab:
     def pick_base(self):
         d = filedialog.askdirectory(title='Save converted clips in…', initialdir=self.base.get())
         if d:
-            self.base.set(os.path.normpath(d)); self._dest_update(); self._remember()
+            self.base.set(os.path.normpath(d)); self._dest_update(); self._remember(); self._count()
             self.rescan()
 
     def open_dest(self):
-        d = self.dest.get()
-        open_folder(d if os.path.isdir(d) else self.base.get() if os.path.isdir(self.base.get())
-                    else os.path.expanduser('~'))
+        """Today's folder if something was saved today, else the folder that holds all the dated ones."""
+        d = self.dest.get().rstrip('\\/')
+        library.open_folder(d if os.path.isdir(d) else self.base.get())
+
+    def open_source(self):
+        """The selected clip in its folder; else the picked folder / card; else Downloads."""
+        iid, r = self.current()
+        if r:
+            return library.open_folder(r['path'])
+        key = self.src_key if self.src_key != 'all' else (self.sources[0]['key'] if self.sources else None)
+        src = next((s for s in self.sources if s['key'] == key), None)
+        if key and key[0] == 'folder':
+            return library.open_folder(key[1])
+        if src and src['clips']:
+            return library.open_folder(os.path.dirname(src['clips'][0]))
+        library.open_folder(library.user_dir('DOWNLOAD'))
+
+    def _drop(self, e):
+        """Files and folders dropped from the file manager: videos are added and ticked, folders are shown like
+        Pick folder… (remembered for next time)."""
+        paths = [os.path.normpath(p) for p in self.app.root.tk.splitlist(e.data)]
+        files = [p for p in paths if os.path.isfile(p) and p.lower().endswith(self._exts())]
+        dirs = [p for p in paths if os.path.isdir(p)]
+        if self.busy or not (files or dirs):
+            self._count()
+            sound.play('error')
+            messagebox.showinfo('GR8DVR', 'Wait for the conversion to finish, then drop them again.' if self.busy
+                                else 'No video in what you dropped (AVI, MTS, MP4, MOV…).')
+            return e.action
+        if files:
+            self.manual += [p for p in files if p not in self.manual]
+            self.auto_tick = {os.path.normcase(os.path.abspath(p)) for p in files}
+        for d in dirs:
+            self.extra = [p for p in self.extra if p != d][-4:] + [d]
+        self.src_key = 'all'
+        self.want_key = ('files',) if files and not dirs else ('folder', os.path.normcase(dirs[0])) if not files \
+            and len(dirs) == 1 else None
+        if dirs:
+            self._remember()
+        self.rescan()
+        return e.action
+
+    def _result(self, r):
+        """The converted video of this clip, if it is still on the disk."""
+        for p in (r or {}).get('outs') or ((r or {}).get('prev') or {}).get('outputs') or []:
+            if os.path.isfile(p):
+                return p
+        return None
+
+    def _tree_double(self, e):
+        iid = self.tree.identify_row(e.y)
+        if iid in self.rows and self.tree.identify_column(e.x) != '#0':
+            res = self._result(self.rows[iid])
+            if res:
+                open_file(res)
+            else:
+                self.play()
+            return 'break'
+
+    def show_file(self):
+        iid, r = self.current()
+        if not r:
+            return self.open_dest()
+        res = self._result(r)
+        library.open_folder(res if self.view.get() == 'out' and res else r['path'])
+
+    def _estimate(self, r):
+        dvr = bool(r.get('dvr'))
+        st = r.get('stamps') or []
+        try:
+            size = os.path.getsize(r['path'])
+        except OSError:
+            size = None
+        return convert.estimate(r['info'], self.fmt.get(), self.quality.get() if not dvr else 'High', dvr=dvr,
+                                duration=r.get('real_dur'), size=size, deinterlace=self.deint.get(),
+                                smooth=not st or looks.fps_mode(st) == 1, gpu=bool(accel.active()),
+                                fast=accel.preset() == 'superfast', master=dvr and self.keep576.get())
+
+    def _speed(self):
+        if accel.CONFIG['speed'] != self.speed.get() and self.speed.get() in accel.SPEEDS:
+            accel.CONFIG['speed'] = self.speed.get()
+            library.save_settings(**accel.saved())
+        self._explain()
+        self._count()
+
+    # ------------------------------------------------ AVI videos copied recently
+    def show_recent(self):
+        if self.recent_win and self.recent_win.winfo_exists():
+            self.recent_win.lift()
+            return
+        t = self.recent_win = tk.Toplevel(self.app.root)
+        t.title('Recent AVI videos')
+        t.transient(self.app.root)
+        t.geometry('880x440')
+        t.minsize(620, 300)
+        period = tk.StringVar(value='last hour')
+        info = tk.StringVar(value='')
+        top = tk.Frame(t)
+        top.pack(fill='x', padx=10, pady=(10, 4))
+        tk.Label(top, text='AVI videos copied to this computer (or recorded on a card) in the',
+                 font=F['bold']).pack(side='left')
+        w.Dropdown(top, period, RECENT, width=14, command=lambda: refresh()).pack(side='left', padx=(6, 0))
+        w.Button(top, 'Refresh', lambda: refresh()).pack(side='right')
+        g = tk.Frame(t)
+        g.pack(fill='both', expand=True, padx=10)
+        cols = ('name', 'when', 'size', 'kind', 'status', 'folder')
+        tree = ttk.Treeview(g, columns=cols, show='headings', selectmode='extended')
+        for c, (txt, wd, st) in {'name': ('Video', 110, False), 'when': ('Copied', 175, False),
+                                 'size': ('Size', 70, False), 'kind': ('Type', 85, False),
+                                 'status': ('Status', 110, False), 'folder': ('Folder', 260, True)}.items():
+            tree.heading(c, text=txt, anchor='w')
+            tree.column(c, width=wd, minwidth=40, stretch=st, anchor='w')
+        tree.tag_configure('old', foreground=DIM)
+        tree.tag_configure('dvr', foreground=ACC)
+        sb = ttk.Scrollbar(g, command=tree.yview)
+        tree.configure(yscrollcommand=sb.set)
+        sb.pack(side='right', fill='y')
+        tree.pack(fill='both', expand=True)
+        tk.Label(t, textvariable=info, anchor='w', justify='left', fg=SH, wraplength=840).pack(fill='x', padx=10,
+                                                                                            pady=(4, 0))
+        b = tk.Frame(t)
+        b.pack(fill='x', padx=10, pady=(6, 10))
+        paths = {}
+
+        def chosen():
+            return [paths[i] for i in (tree.selection() or tree.get_children()) if i in paths]
+
+        def add(*_):
+            ps = chosen()
+            if not ps:
+                return
+            if self.busy:
+                sound.play('error')
+                return messagebox.showinfo('GR8DVR', 'Wait for the conversion to finish, then add them.', parent=t)
+            self.manual += [p for p in ps if p not in self.manual]
+            self.auto_tick = {os.path.normcase(os.path.abspath(p)) for p in ps}
+            self.want_key, self.src_key = ('files',), 'all'
+            t.destroy()
+            self.rescan()
+
+        def show_in_folder():
+            sel = [paths[i] for i in tree.selection() if i in paths]
+            library.open_folder(sel[0] if sel else library.user_dir('DOWNLOAD'))
+
+        w.Button(b, 'Show in folder', show_in_folder, width=110).pack(side='left')
+        w.Button(b, 'Close', t.destroy, width=80).pack(side='right')
+        w.Button(b, 'Add to the clip list', add, width=140, default=True, bold=True).pack(side='right', padx=6)
+        w.Help(b, 'GR8DVR looks in your Downloads, Desktop, Videos, Documents and Pictures folders, the folders '
+                  'you picked and the cards plugged in, for AVI videos that arrived there recently. It only reads '
+                  'names and dates - nothing is moved or changed.\n\n'
+                  'Select some videos (Ctrl / Shift + click) or none for all of them, then press Add to the clip '
+                  'list: they are added and ticked, ready to convert. Double-click adds one.').pack(side='left',
+                                                                                                    padx=6)
+        tree.bind('<Double-1>', lambda e: (tree.selection_set(tree.identify_row(e.y)), add())
+                  if tree.identify_row(e.y) else None)
+        tree.bind('<Return>', add)
+        job = [0]
+
+        def refresh():
+            job[0] += 1
+            me, since = job[0], RECENT.get(period.get(), 3600)
+            tree.delete(*tree.get_children())
+            paths.clear()
+            info.set(f'Looking for AVI videos from the {period.get()}…')
+            threading.Thread(target=work, args=(me, since), daemon=True).start()
+
+        def work(me, since):
+            roots = library.recent_roots(self.extra)
+            try:
+                files = library.recent_files(roots, ('.avi',), since)
+            except Exception as e:                           # noqa: BLE001
+                library.log(f'recent avi: {e!r}')
+                files = []
+            self.app.post(fill, me, files, roots)
+            for p, _, _ in files:                            # then, slower: Mini DVR? already converted?
+                if me != job[0]:
+                    return
+                try:
+                    dvr = weave.is_dvr_avi(p)
+                    prev = self.ledger.lookup(library.fingerprint(p))
+                except Exception:                            # noqa: BLE001
+                    dvr, prev = False, None
+                self.app.post(mark, me, p, dvr, prev)
+
+        def ago(ts):
+            m = int((datetime.datetime.now().timestamp() - ts) // 60)
+            return 'just now' if m < 1 else f'{m} min ago' if m < 60 else (
+                f'{m // 60} h {m % 60:02d} ago' if m < 1440 else f'{m // 1440} day{"s" if m >= 2880 else ""} ago')
+
+        def short(d):
+            h = os.path.expanduser('~')
+            return '~' + d[len(h):] if d == h or d.startswith(h + os.sep) else d
+
+        def fill(me, files, roots):
+            if me != job[0] or not t.winfo_exists():
+                return
+            for p, ts, size in files:
+                d = datetime.datetime.fromtimestamp(ts)
+                when = d.strftime('%H:%M' if d.date() == datetime.date.today() else '%d %b %H:%M')
+                iid = tree.insert('', 'end', values=(os.path.basename(p), f'{when} · {ago(ts)}',
+                                                     library.human_size(size), 'AVI', 'Checking…', short(os.path.dirname(p))))
+                paths[iid] = p
+            where = ', '.join(os.path.basename(r.rstrip('\\/')) or r for r, _ in roots[1:]) or 'your folders'
+            if files:
+                info.set(f'{len(files)} AVI video{"s" if len(files) != 1 else ""} from the {period.get()}. '
+                         f'Searched: {where}.')
+                tree.selection_set(tree.get_children()[0])
+            else:
+                info.set(f'No AVI video arrived in the {period.get()}. Copy the videos from your Mini DVR card '
+                         f'(or plug it in), then press Refresh. Searched: {where}.')
+
+        def mark(me, p, dvr, prev):
+            if me != job[0] or not t.winfo_exists():
+                return
+            for iid, q in paths.items():
+                if q == p:
+                    v = list(tree.item(iid, 'values'))
+                    v[3] = '▶ Mini DVR' if dvr else 'AVI'
+                    v[4] = ('Converted ' + datetime.datetime.fromisoformat(prev['when']).strftime('%d %b')
+                            if prev else 'New')
+                    tree.item(iid, values=v, tags=('old',) if prev else ('dvr',) if dvr else ())
+
+        self.app.center(t)
+        refresh()
 
     # ------------------------------------------------ finding clips
     def _exts(self):
@@ -861,6 +1153,12 @@ class ClipTab:
         new = sum(r['state'] == 'new' for r in self.rows.values())
         old = sum(r['state'] == 'old' for r in self.rows.values())
         self.helix.set_state('idle')
+        if self.auto_tick:                                   # clips just added from Recent AVI…: tick them
+            for iid, r in self.rows.items():
+                if os.path.normcase(os.path.abspath(r['path'])) in self.auto_tick and r['state'] != 'fail':
+                    r['tick'] = True
+                    self._row(sid, iid)
+            self.auto_tick = set()
         dv = sum(r['state'] == 'new' and bool(r.get('dvr')) for r in self.rows.values())
         self.heading.set((f'{new} new clip{"s" if new != 1 else ""} ready' if new else 'Nothing new on this card')
                          + (f' · {dv} from your Mini DVR' if dv and not self.dvr else ''))
@@ -915,7 +1213,17 @@ class ClipTab:
         t = [r for r in self.rows.values() if r['tick']]
         size = sum(os.path.getsize(r['path']) for r in t if os.path.exists(r['path']))
         dur = sum(r.get('real_dur') or (r['info'] or {}).get('duration') or 0 for r in t)
-        self.status.set(f'{len(t)} ticked · {hms(dur)} · {library.human_size(size)}' if t else 'Nothing ticked yet.')
+        if not t:
+            self.ticker.configure(fg=DIM)
+            return self.status.set('Nothing ticked yet.')
+        est = sum(self._estimate(r) for r in t)
+        free = convert.free_space(self.base.get())
+        short = free is not None and est * 1.1 > free
+        self.ticker.configure(fg='#a8321c' if short else DIM)
+        self.status.set(('NOT ENOUGH SPACE! ' if short else '')
+                        + f'{len(t)} ticked · {hms(dur)} · {library.human_size(size)} · result about '
+                        f'{library.human_size(est)}'
+                        + (f' · {library.human_size(free)} free' if free is not None else ''))
 
     # ------------------------------------------------ ticking
     def _tree_click(self, e):
@@ -983,12 +1291,14 @@ class ClipTab:
                        f"{' · ' + ROT_NAMES[r['rotate']] if r['rotate'] != '0°' else ''}\n"
                        f"H.264 · {accel.describe()} · AAC 192 kbit/s 48 kHz"
                        f"{', ' + convert.CLEAN_DESC if self.clean.get() else ''}, MP4\nSaved as: {name}_"
-                       f"{'GR8DVR' if self.use_looks.get() else 'original'}.mp4")
+                       f"{'GR8DVR' if self.use_looks.get() else 'original'}.mp4"
+                       f" (about {library.human_size(self._estimate(r))})")
             else:
                 txt = convert.describe(r['info'], self.fmt.get(), self.quality.get(), r['rotate'],
                                        self.deint.get(), r['path'],
                                        clean=self.clean.get() and bool(r.get('dvr_audio'))).replace('\n', '  ·  ')
-                txt += f'\nSaved as: {name}{convert.FORMATS[self.fmt.get()][0]}'
+                txt += (f'\nSaved as: {name}{convert.FORMATS[self.fmt.get()][0]}'
+                        f' (about {library.human_size(self._estimate(r))})')
         self.explain.configure(state='normal')
         self.explain.delete('1.0', 'end')
         self.explain.insert('1.0', txt)
@@ -1017,21 +1327,31 @@ class ClipTab:
         iid, r = self.current()
         if not r:
             return
-        self.canvas.itemconfigure('msg', text='Loading preview…')
         token = object()
         self.preview_job = token
+        res = self._result(r) if self.view.get() == 'out' else None
+        if self.view.get() == 'out' and not res:
+            self.canvas.delete('frame')
+            self.canvas.itemconfigure('msg', text='Not converted yet -\ntick it and press Convert', justify='center')
+            return
+        self.canvas.itemconfigure('msg', text='Loading preview…')
 
         def work():
             try:
-                info = r['info'] or convert.probe(r['path'])
+                if res:
+                    if r.get('out_info', (None,))[0] != res:
+                        r['out_info'] = (res, convert.probe(res))
+                    info = r['out_info'][1] or {'duration': 0}
+                else:
+                    info = r['info'] or convert.probe(r['path'])
             except Exception:                                # noqa: BLE001
                 info = {'duration': 0}
             t = self.slider.value * max(0.0, (info.get('duration') or 0) - 0.2)
             size = None
-            if r.get('dvr'):
+            if r.get('dvr') and not res:
                 size = '256:192' if r['rotate'] in ('0°', '180°') else '144:192'
-            png = (convert.preview_png(r['path'], t, r['rotate'], width=256, info=info, size=size)
-                   if info.get('video') else b'')
+            png = (convert.preview_png(res or r['path'], t, '0°' if res else r['rotate'], width=256, info=info,
+                                       size=size) if info.get('video') else b'')
             self.app.post(self.show_preview, token, png, info, t)
         threading.Thread(target=work, daemon=True).start()
 
@@ -1041,7 +1361,7 @@ class ClipTab:
         self.canvas.delete('frame')
         d = info.get('duration') or 0
         iid, r = self.current()
-        rd = (r or {}).get('real_dur') or d                # a Mini DVR AVI's header time runs ~4x too long
+        rd = d if self.view.get() == 'out' else (r or {}).get('real_dur') or d   # DVR AVI header time runs ~4x long
         self.timepos.configure(text=f'{hms(t * rd / d if d else t)} / {hms(rd)}')
         if not png:
             self.canvas.itemconfigure('msg', text='No picture (audio only or unreadable)')
@@ -1058,6 +1378,13 @@ class ClipTab:
         iid, r = self.current()
         if not r:
             return
+        res = self._result(r) if self.view.get() == 'out' else None
+        if res:
+            if shutil.which('ffplay'):
+                return subprocess.Popen(['ffplay', '-hide_banner', '-loglevel', 'error', '-autoexit',
+                                         '-window_title', os.path.basename(res), res],
+                                        **({'creationflags': 0x08000000} if os.name == 'nt' else {}))
+            return open_file(res)
         vf = convert.ROTATIONS.get(r['rotate']) or 'null'
         if r.get('dvr'):
             vf = 'scale=768:576,' + vf
@@ -1066,7 +1393,7 @@ class ClipTab:
                               os.path.basename(r['path']), '-vf', vf, r['path']],
                              **({'creationflags': 0x08000000} if os.name == 'nt' else {}))
         else:
-            open_folder(r['path'])
+            open_file(r['path'])
 
     # ------------------------------------------------ converting
     def start(self):
@@ -1076,6 +1403,17 @@ class ClipTab:
         if not jobs:
             sound.play('error')
             return messagebox.showinfo('GR8DVR', 'Tick at least one clip first (click the box in front of it).')
+        est = sum(self._estimate(r) for _, r in jobs)
+        free = convert.free_space(self.base.get())
+        if free is not None and est * 1.1 > free:
+            sound.play('error')
+            if not messagebox.askyesno(
+                    'GR8DVR - not enough space?',
+                    f'The converted videos need about {library.human_size(est)}, but only '
+                    f'{library.human_size(free)} is free on the disk of\n{self.base.get()}\n\n'
+                    'Free some space, or press Change… next to "Save to" to pick another disk.\n\n'
+                    'Convert anyway?', icon='warning', default='no'):
+                return
         from gr8core import procs
         procs.reset()
         self.busy = True
@@ -1153,6 +1491,7 @@ class ClipTab:
                                             on_progress=prog, name=self._free(out, stem, ext), info=r['info'],
                                             clean_audio=o.get('clean', True))]
                 self.ledger.add(r['fp'], r['path'], outs)
+                r['outs'] = list(outs)
                 r['state'], r['tick'] = 'done', False
                 r['prev'] = {'when': datetime.datetime.now().isoformat()}
                 ok += 1
@@ -1200,7 +1539,8 @@ class ClipTab:
             sound.play('ok')
             self.helix.set_state('ok', 70)
             self.heading.set(f'All done! {ok} clip{"s" if ok != 1 else ""} saved')
-            self.sub.set(out)
+            self.sub.set('Double-click a clip to watch the result · ' + out)
+            self.view.set('out')                             # show the converted video in the preview
 
 
 class _QWriter:

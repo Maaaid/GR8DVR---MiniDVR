@@ -205,3 +205,113 @@ def human_size(n):
 
 
 
+
+
+# ------------------------------------------------------------ recently copied clips
+def user_dir(name):
+    """A personal folder: 'DOWNLOAD', 'DESKTOP', 'VIDEOS', 'DOCUMENTS', 'PICTURES' (Linux: XDG user-dirs,
+    which may be translated, e.g. ~/Téléchargements). Falls back to ~/<English name>."""
+    home = os.path.expanduser('~')
+    eng = {'DOWNLOAD': 'Downloads', 'DESKTOP': 'Desktop', 'VIDEOS': 'Movies' if sys.platform == 'darwin' else 'Videos',
+           'DOCUMENTS': 'Documents', 'PICTURES': 'Pictures'}[name]
+    if os.name != 'nt' and sys.platform != 'darwin':
+        cfg = os.path.join(os.environ.get('XDG_CONFIG_HOME') or os.path.join(home, '.config'), 'user-dirs.dirs')
+        try:
+            with open(cfg, encoding='utf-8') as f:
+                for line in f:
+                    if line.startswith(f'XDG_{name}_DIR='):
+                        p = line.split('=', 1)[1].strip().strip('"').replace('$HOME', home)
+                        return os.path.normpath(p)
+        except OSError:
+            pass
+    return os.path.join(home, eng)
+
+
+def arrived(st, now=None):
+    """When a file arrived on this computer: the later of its modification time and its creation time
+    (a copied clip often keeps the card's modification time, but its creation / inode-change time is the copy).
+    A date in the future is ignored: the Mini DVR has no clock and often stamps its files 2027 or later."""
+    import time
+    now = (now or time.time()) + 120
+    b = getattr(st, 'st_birthtime', None)
+    if b is None:
+        b = st.st_ctime                  # Windows: creation time; Linux: last inode change (= the copy)
+    ok = [t for t in (st.st_mtime, b) if t <= now]
+    return max(ok) if ok else min(st.st_mtime, b)
+
+
+def recent_roots(extra=()):
+    """[(folder, depth)] searched for recently copied clips: personal folders, picked folders, cards.
+    The home folder itself only one level deep (on many Linux desktops it is also the Desktop)."""
+    home = os.path.normpath(os.path.expanduser('~'))
+    out = [(home, 0)]
+    for n in ('DOWNLOAD', 'DESKTOP', 'VIDEOS', 'DOCUMENTS', 'PICTURES'):
+        out.append((user_dir(n), 4))
+    out += [(p, 6) for p in extra]
+    try:
+        out += [(r, 3) for r, rem in drives() if rem]
+    except Exception:                                        # noqa: BLE001
+        pass
+    seen, res = set(), []
+    for p, d in out:
+        k = os.path.normcase(os.path.normpath(p))
+        if k not in seen and os.path.isdir(p) and (k != os.path.normcase(home) or d == 0):
+            seen.add(k)
+            res.append((p, d))
+    return res
+
+
+def recent_files(roots, exts=('.avi',), since=3600, limit_dirs=20000):
+    """[(path, arrival time, size)] of clips with these extensions that arrived in the last `since` seconds,
+    newest first. Read-only: only file names and dates are looked at."""
+    import time
+    cut = time.time() - since
+    found, seen, dirs = {}, set(), 0
+    for root, depth in roots:
+        stack = [(root, 0)]
+        while stack and dirs < limit_dirs:
+            d, lvl = stack.pop()
+            dirs += 1
+            try:
+                with os.scandir(d) as it:
+                    entries = list(it)
+            except OSError:
+                continue
+            for e in entries:
+                try:
+                    if e.is_dir(follow_symlinks=False):
+                        if lvl < depth and not e.name.startswith('.') and e.name.lower() not in SKIP_DIRS:
+                            k = os.path.normcase(e.path)
+                            if k not in seen:
+                                seen.add(k)
+                                stack.append((e.path, lvl + 1))
+                    elif e.name.lower().endswith(exts) and not e.name.startswith('.'):
+                        st = e.stat()
+                        t = arrived(st)
+                        if cut <= t <= cut + since + 120 and st.st_size > 64 * 1024:
+                            found[os.path.normcase(os.path.abspath(e.path))] = (e.path, t, st.st_size)
+                except OSError:
+                    continue
+    return sorted(found.values(), key=lambda f: -f[1])
+
+
+def open_folder(path):
+    """Show a folder (or a file's folder) in Explorer / Finder / the Linux file manager."""
+    import subprocess
+    if os.path.isfile(path):
+        if os.name == 'nt':
+            subprocess.Popen(['explorer', '/select,', os.path.normpath(path)])
+            return
+        if sys.platform == 'darwin':
+            subprocess.Popen(['open', '-R', path])
+            return
+        path = os.path.dirname(path)
+    while path and not os.path.isdir(path):              # a dated folder not made yet: its parent
+        path = os.path.dirname(path)
+    path = path or os.path.expanduser('~')
+    if os.name == 'nt':
+        os.startfile(path)                               # noqa: S606
+    elif sys.platform == 'darwin':
+        subprocess.Popen(['open', path])
+    else:
+        subprocess.Popen(['xdg-open', path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

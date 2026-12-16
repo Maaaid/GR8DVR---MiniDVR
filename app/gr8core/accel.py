@@ -17,6 +17,14 @@ SPEEDS = {   # label: x264/x265 preset
     'Best quality (slowest)': 'slow',
     'Balanced (recommended)': 'medium',
     'Fast': 'veryfast',
+    'Fastest (larger files)': 'superfast',
+}
+# The same speed choice for the graphics card encoders that have presets (VAAPI and VideoToolbox have none).
+GPU_SPEED = {   # x264 preset -> (NVENC preset, AMF quality, QSV preset)
+    'slow': ('p6', 'quality', 'slower'),
+    'medium': ('p5', 'balanced', 'medium'),
+    'veryfast': ('p3', 'speed', 'faster'),
+    'superfast': ('p1', 'speed', 'veryfast'),
 }
 THREADS = {  # label: function of the logical CPU count -> encoder threads (None = ffmpeg decides: all of them)
     'All cores (fastest)': lambda n: None,
@@ -77,19 +85,24 @@ def _hw(enc_id):
     return [], ''
 
 
+def preset():
+    return SPEEDS.get(CONFIG.get('speed'), 'medium')
+
+
 def _gpu_args(enc_id, codec, quality):
     family = enc_id.split(':')[0]
     q = str(GPU_QP.get(quality, 18))
+    nv, amf, qsv = GPU_SPEED.get(preset(), GPU_SPEED['medium'])
     tag = ['-tag:v', 'hvc1'] if codec == 'hevc' else []
     if family == 'vaapi':
         return ['-c:v', f'{codec}_vaapi', '-qp', q] + tag
     if family == 'amf':
-        return (['-c:v', f'{codec}_amf', '-quality', 'quality', '-rc', 'cqp', '-qp_i', q, '-qp_p', q]
+        return (['-c:v', f'{codec}_amf', '-quality', amf, '-rc', 'cqp', '-qp_i', q, '-qp_p', q]
                 + (['-qp_b', q] if codec == 'h264' else []) + ['-pix_fmt', 'nv12'] + tag)
     if family == 'nvenc':
-        return ['-c:v', f'{codec}_nvenc', '-preset', 'p5', '-rc', 'constqp', '-qp', q, '-pix_fmt', 'yuv420p'] + tag
+        return ['-c:v', f'{codec}_nvenc', '-preset', nv, '-rc', 'constqp', '-qp', q, '-pix_fmt', 'yuv420p'] + tag
     if family == 'qsv':
-        return ['-c:v', f'{codec}_qsv', '-global_quality', q, '-pix_fmt', 'nv12'] + tag
+        return ['-c:v', f'{codec}_qsv', '-global_quality', q, '-preset', qsv, '-pix_fmt', 'nv12'] + tag
     if family == 'videotoolbox':
         return ['-c:v', f'{codec}_videotoolbox', '-q:v', str(VT_Q.get(quality, 70)), '-pix_fmt', 'yuv420p'] + tag
     raise ValueError(enc_id)
@@ -127,6 +140,11 @@ def gpu():
     return want if want in ok else (ok[0] if ok else None)
 
 
+def active():
+    """The GPU encoder in use, without running the tests (None while they run or on the CPU): for the UI thread."""
+    return gpu() if CONFIG.get('gpu', 'off') != 'off' and _found is not None else None
+
+
 def threads():
     n = THREADS.get(CONFIG.get('threads'), THREADS[DEFAULTS['threads']])(os.cpu_count() or 4)
     return ['-threads', str(n)] if n else []
@@ -142,15 +160,14 @@ def video(codec='h264', quality='High', crf=None):
         return {'pre': pre, 'up': up, 'args': _gpu_args(enc, codec, quality), 'gpu': label}
     crf = crf or {'High': '16', 'Medium': '20', 'Small': '24'}.get(quality, '16')
     lib = 'libx265' if codec == 'hevc' else 'libx264'
-    preset = SPEEDS.get(CONFIG.get('speed'), 'medium')
     return {'pre': [], 'up': '', 'gpu': None,
-            'args': ['-c:v', lib, '-crf', str(crf), '-preset', preset, '-pix_fmt', 'yuv420p'] + threads()
+            'args': ['-c:v', lib, '-crf', str(crf), '-preset', preset(), '-pix_fmt', 'yuv420p'] + threads()
             + (['-tag:v', 'hvc1'] if codec == 'hevc' else [])}
 
 
 def describe():
     """One line for the conversion settings box. Never runs the GPU tests (it is called on the UI thread)."""
-    cpu = f"CPU encoding (x264 {SPEEDS.get(CONFIG.get('speed'), 'medium')})"
+    cpu = f"CPU encoding (x264 {preset()})"
     if CONFIG.get('gpu', 'off') == 'off':
         return cpu
     if _found is None:

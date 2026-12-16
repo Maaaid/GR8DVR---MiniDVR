@@ -217,3 +217,73 @@ def _fps(r, mul=1):
         return f'{v:.2f}'.rstrip('0').rstrip('.')
     except (ValueError, ZeroDivisionError):
         return '?'
+
+
+# ------------------------------------------------------------ how big will the result be?
+# Measured on real Mini DVR clips (768x576 woven 50p, noisy analog picture): x264 CRF 16 ~13 Mbit/s,
+# VAAPI QP 18 ~20 Mbit/s. Other clips: the same bits per pixel, a little fewer on larger (cleaner) pictures,
+# never much more than the source itself.
+DVR_MBPS = {'High': 13.0, 'Medium': 8.0, 'Small': 5.0}
+Q_SCALE = {'High': 1.0, 'Medium': 0.62, 'Small': 0.38}
+GPU_SCALE = 1.55                       # GPU encoders need more bits for the same picture
+AUDIO_MBPS = {'aac': 0.2, 'flac': 0.8, 'pcm_s16le': 1.6, 'libmp3lame': 0.26}
+
+
+def _rate(fps):
+    try:
+        a, b = str(fps or '0/1').split('/') if '/' in str(fps) else (fps, 1)
+        return float(a) / float(b) if float(b) else 0.0
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def estimate(info, fmt, quality='High', dvr=False, duration=None, size=None, deinterlace=True, smooth=True,
+             gpu=False, fast=False, master=False):
+    """Rough size in bytes of the converted file (shown as 'about …', used to check the free disk space).
+    dvr: a Mini DVR clip (always an H.264 MP4); smooth: its 50p/60p (False: 25p/30p); master: + the 576i master."""
+    info = info or {}
+    dur = duration or info.get('duration') or 0
+    if dur <= 0:
+        return 0
+    k = (GPU_SCALE if gpu else 1.0) * (1.2 if fast else 1.0)
+    if dvr:
+        mbps = DVR_MBPS.get(quality, 13.0) * k * (1.0 if smooth else 0.6) + AUDIO_MBPS['aac']
+        if master:
+            mbps += DVR_MBPS['High'] * 0.8
+        return int(mbps * 1e6 / 8 * dur)
+    ext, vargs, aargs, _ = FORMATS[fmt]
+    audio = AUDIO_MBPS.get(aargs[1] if len(aargs) > 1 else '', 0.2)
+    if ext == '.mp3':
+        return int(audio * 1e6 / 8 * dur)
+    w, h = info.get('width') or 0, info.get('height') or 0
+    fps = _rate(info.get('fps')) or 25.0
+    if deinterlace and info.get('interlaced'):
+        fps *= 2
+    if ext == '.gif':
+        return int(1.0e6 * min(dur, 600))                    # ~1 MB a second at 480 px, 15 fps
+    if not (w and h):
+        return int(audio * 1e6 / 8 * dur)
+    px = w * h * fps
+    if vargs[1] == 'prores_ks':
+        return int((px * 3.5 / 1e6 + audio) * 1e6 / 8 * dur)  # ProRes 422 HQ: ~3.5 bits a pixel
+    bpp = 0.59 * (442368 / (w * h)) ** 0.5                   # 0.59 = the Mini DVR's 13 Mbit/s at 768x576x50
+    mbps = px * bpp / 1e6
+    if size:                                                 # never far above the source's own bitrate
+        mbps = min(mbps, size * 8 / dur / 1e6 * 1.3)
+    mbps *= Q_SCALE.get(quality, 1.0) * k * (0.55 if vargs[1] == 'libx265' else 1.0)
+    return int((mbps + audio) * 1e6 / 8 * dur)
+
+
+def free_space(folder):
+    """Free bytes on the disk that holds folder (or its nearest existing parent); None if unknown."""
+    import shutil
+    p = os.path.abspath(folder)
+    while p and not os.path.isdir(p):
+        q = os.path.dirname(p)
+        if q == p:
+            break
+        p = q
+    try:
+        return shutil.disk_usage(p).free
+    except OSError:
+        return None

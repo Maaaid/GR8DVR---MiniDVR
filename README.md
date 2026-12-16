@@ -30,7 +30,7 @@ GR8DVR is new and not code-signed. **Windows:** "unrecognised app" → More info
 - **Mini DVR Firmware Builder**: **Try first** (runs once from RAM, nothing flashed) · **Install** · **Restore stock**.
   The app includes Eachine's original ProDVR `CRESFW.BIN` (unmodified, © Eachine, see `NOTICES.txt`) and applies
   GR8DVR's patches to it on your computer, checking every byte. Nothing to download separately.
-- Run from source on any OS: `pip install numpy`, install ffmpeg, then `python app/gr8dvr.py`.
+- Run from source on any OS: `pip install numpy tkinterdnd2` (tkinterdnd2 is optional: drag and drop), install ffmpeg, then `python app/gr8dvr.py`.
 
 ## Looks
 0 None · 1 Black Fix · 2 Soft Cinema · 3 Dusk Split · 4 Teal & Orange · 5 Thermal · 6 Viridis · 7 Turbo · 8 Aerochrome IR
