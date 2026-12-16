@@ -99,3 +99,15 @@ assert convert.estimate(hd, h264, 'Small', size=17e6 / 8 * 60) < big and convert
 assert convert.estimate({}, h264) == 0 and convert.free_space('/no/such/folder/at/all') is not None
 print('size estimate ok')
 
+
+# Themes: both palettes complete, light by default, the saved choice wins over the computer's
+import gr8w95
+assert all(set(p) == set(gr8w95.NAMES) for p in gr8w95.PALETTES.values())
+assert gr8w95.THEME == 'light' and gr8w95.FACE == gr8w95.PALETTES['light']['FACE']
+gr8w95.use_theme('dark')
+assert gr8w95.FACE == gr8w95.PALETTES['dark']['FACE'] and gr8w95.RINGS['raised'][0][0] == gr8w95.PALETTES['dark']['HI']
+gr8w95.use_theme('nonsense')
+assert gr8w95.THEME == 'light'
+assert library.theme({'theme': 'dark'}) == 'dark' and library.theme({'theme': 'light'}) == 'light'
+assert library.theme({'theme': 'auto'}) in ('light', 'dark') and isinstance(library.system_dark(), bool)
+print('themes ok')

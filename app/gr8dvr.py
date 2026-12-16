@@ -19,9 +19,20 @@ try:                                                     # drag and drop from th
     from tkinterdnd2 import DND_FILES, TkinterDnD
 except Exception:                                        # noqa: BLE001
     TkinterDnD = DND_FILES = None
-from gr8w95 import ACC, BEIGE, DK, F, FACE, FIELD, HI, LINK, LT, SH
-DIM = '#454a66'   # secondary text on the pearl face
-OKC = '#1b6b55'   # success text
+from gr8w95 import F
+
+
+def _colors():
+    """Copy the current theme's palette (gr8w95) into this module: DIM secondary text, OKC success, BAD errors,
+    TEXT normal text, ACCT accent text, SELFG text on the selection."""
+    global ACC, ACCT, BAD, BEIGE, DIM, DK, FACE, FIELD, HI, LINK, LT, OKC, SELFG, SH, TEXT
+    c = w.colors()
+    (ACC, ACCT, BAD, BEIGE, DIM, DK, FACE, FIELD, HI, LINK, LT, OKC, SELFG, SH, TEXT) = (
+        c[k] for k in ('ACC', 'ACCT', 'BAD', 'BEIGE', 'DIM', 'DK', 'FACE', 'FIELD', 'HI', 'LINK', 'LT', 'OKC',
+                       'SELFG', 'SH', 'TEXT'))
+
+
+_colors()
 
 DATA = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'gr8core', 'data')
 URL_SITE = 'https://gr8success.xyz'
@@ -76,8 +87,8 @@ def guess_cards():
     return out
 
 
-def link(parent, text, url, bg=FACE):
-    l = tk.Label(parent, text=text, fg=LINK, bg=bg, cursor='hand2', font=F['link'])
+def link(parent, text, url, bg=None):
+    l = tk.Label(parent, text=text, fg=LINK, bg=bg or FACE, cursor='hand2', font=F['link'])
     l.bind('<Button-1>', lambda e: webbrowser.open(url))
     return l
 
@@ -262,6 +273,12 @@ class App:
         o.add_checkbutton(label='Sounds', variable=self.snd, command=self._sounds)
         o.add_separator()
         o.add_command(label='Advanced settings (speed, graphics card)…', command=self.show_advanced)
+        o.add_separator()
+        th = tk.Menu(o, tearoff=0)
+        self.theme = tk.StringVar(value=library.load_settings().get('theme', 'auto'))
+        for k, label in library.THEMES.items():
+            th.add_radiobutton(label=label, value=k, variable=self.theme, command=self._theme)
+        o.add_cascade(label='Theme (light / dark)', menu=th)
         m.add_cascade(label='Options', menu=o, underline=0)
         h = tk.Menu(m, tearoff=0)
         h.add_command(label='Install guide && FAQ (website)', command=lambda: webbrowser.open(URL_PAGE))
@@ -314,6 +331,33 @@ class App:
         lk(r, 'donating', URL_DONATE).pack(side='left', padx=2)
         tk.Label(r, text='or buy a piece from', font=sm).pack(side='left')
         lk(r, 'our store', URL_SHOP).pack(side='left', padx=(2, 0))
+
+    def _theme(self):
+        """Save the theme choice; GR8DVR restarts to redraw every window in the new colours."""
+        want = self.theme.get()
+        library.save_settings(theme=want)
+        if library.theme({'theme': want}) == w.THEME:
+            return                                           # e.g. 'Same as the computer' = what is shown already
+        if self.converter.busy:
+            return messagebox.showinfo('GR8DVR', 'The new theme is used the next time GR8DVR starts '
+                                       '(a conversion is running now).')
+        if messagebox.askyesno('GR8DVR', 'GR8DVR restarts to change the theme. Restart now?'):
+            self.restart()
+
+    def restart(self):
+        """Start a fresh GR8DVR (no splash) and close this one."""
+        env = dict(os.environ)
+        if getattr(sys, 'frozen', False):                    # PyInstaller: a clean new instance, own temp folder
+            env['PYINSTALLER_RESET_ENVIRONMENT'] = '1'
+            cmd = [sys.executable, '--no-splash']
+        else:
+            cmd = [sys.executable, os.path.abspath(__file__), '--no-splash']
+        try:
+            subprocess.Popen(cmd, env=env, **({'creationflags': 0x00000008 | 0x00000200} if os.name == 'nt' else
+                                                {'start_new_session': True}))
+        except OSError as e:
+            return messagebox.showwarning('GR8DVR', f'Could not restart ({e}). Please start GR8DVR again.')
+        self.root.destroy()
 
     def _sounds(self):
         sound.enabled = self.snd.get()
@@ -385,7 +429,7 @@ class App:
             'AMD Radeon: VAAPI on Linux, AMF on Windows. NVIDIA: NVENC. Intel: VAAPI / Quick Sync. '
             'Mac: VideoToolbox.\n\nEvery card is tested before use; if it fails, the processor takes over.')
         gd = made['gd']
-        tk.Label(g, textvariable=found, anchor='w', justify='left', fg=SH).pack(fill='x', pady=(0, 4))
+        tk.Label(g, textvariable=found, anchor='w', justify='left', fg=DIM).pack(fill='x', pady=(0, 4))
         row(g, 'Speed:', lambda r: w.Dropdown(r, speed, accel.SPEEDS, width=44, command=save), SPEED_HELP)
         row(g, 'Processor cores:', lambda r: w.Dropdown(r, cores, accel.THREADS, width=44, command=save),
             f'This computer has {os.cpu_count() or "?"} logical cores.\n\nAll cores: fastest. Leave cores free '
@@ -704,9 +748,9 @@ class ClipTab:
             self.tree.heading(c, text=t, anchor='w')
             self.tree.column(c, width=wd, minwidth=24, stretch=c == 'status', anchor='w')
         self.tree.tag_configure('old', foreground=DIM)
-        self.tree.tag_configure('fail', foreground='#a8321c')
+        self.tree.tag_configure('fail', foreground=BAD)
         self.tree.tag_configure('done', foreground=OKC)
-        self.tree.tag_configure('dvr', foreground=ACC)
+        self.tree.tag_configure('dvr', foreground=ACCT)
         self.box_on, self.box_off = _checkbox_img(True), _checkbox_img(False)
         sb = ttk.Scrollbar(g, command=self.tree.yview)
         self.tree.configure(yscrollcommand=sb.set)
@@ -853,12 +897,12 @@ class ClipTab:
             tree.heading(c, text=txt, anchor='w')
             tree.column(c, width=wd, minwidth=40, stretch=st, anchor='w')
         tree.tag_configure('old', foreground=DIM)
-        tree.tag_configure('dvr', foreground=ACC)
+        tree.tag_configure('dvr', foreground=ACCT)
         sb = ttk.Scrollbar(g, command=tree.yview)
         tree.configure(yscrollcommand=sb.set)
         sb.pack(side='right', fill='y')
         tree.pack(fill='both', expand=True)
-        tk.Label(t, textvariable=info, anchor='w', justify='left', fg=SH, wraplength=840).pack(fill='x', padx=10,
+        tk.Label(t, textvariable=info, anchor='w', justify='left', fg=DIM, wraplength=840).pack(fill='x', padx=10,
                                                                                             pady=(4, 0))
         b = tk.Frame(t)
         b.pack(fill='x', padx=10, pady=(6, 10))
@@ -1219,7 +1263,7 @@ class ClipTab:
         est = sum(self._estimate(r) for r in t)
         free = convert.free_space(self.base.get())
         short = free is not None and est * 1.1 > free
-        self.ticker.configure(fg='#a8321c' if short else DIM)
+        self.ticker.configure(fg=BAD if short else DIM)
         self.status.set(('NOT ENOUGH SPACE! ' if short else '')
                         + f'{len(t)} ticked · {hms(dur)} · {library.human_size(size)} · result about '
                         f'{library.human_size(est)}'
@@ -1699,7 +1743,7 @@ class FirmwareTab:
         if getattr(self, 'fetching', False):
             return
         self.fetching = True
-        self.vmsg.configure(text='Getting Eachine\'s original firmware…', fg=DK)
+        self.vmsg.configure(text='Getting Eachine\'s original firmware…', fg=TEXT)
         self.retry.set_enabled(False)
 
         def work():
@@ -1741,7 +1785,7 @@ class FirmwareTab:
                 self.vmsg.configure(text='✓ Eachine original firmware ready and verified.', fg=OKC)
             elif not self.vendor_ok:
                 self.vbar.set(0)
-                self.vmsg.configure(text=f'✗ {err}', fg='#a8321c')
+                self.vmsg.configure(text=f'✗ {err}', fg=BAD)
                 sound.play('error')
         self.validate()
 
@@ -1759,7 +1803,7 @@ class FirmwareTab:
             self.vmsg.configure(text='✓ Original Eachine firmware recognised.', fg=OKC)
         except firmware.FirmwareError as e:
             self.vendor_ok = False
-            self.vmsg.configure(text=f'✗ {e}', fg='#a8321c')
+            self.vmsg.configure(text=f'✗ {e}', fg=BAD)
             return
         self.vbar.set(1)
         self.validate()
@@ -1826,7 +1870,7 @@ class FirmwareTab:
         self.look_desc.configure(text=f'{n}  {looks.LOOKS[n][0]}: {looks.LOOKS[n][1]}')
         for k, (t, cap) in enumerate(getattr(self, 'look_tiles', [])):
             t.configure(bg=ACC if k == n else FACE)
-            cap.configure(bg=ACC if k == n else FACE, fg=HI if k == n else DK,
+            cap.configure(bg=ACC if k == n else FACE, fg=SELFG if k == n else TEXT,
                           font=F['bold'] if k == n else F['ui'])
 
     def s_card(self):
@@ -1968,26 +2012,29 @@ def _checkbox_img(on):
     img.put(HI, to=(0, 12, 13, 13)); img.put(HI, to=(12, 0, 13, 13))
     if on:
         for x, y in ((3, 5), (4, 6), (5, 7), (6, 6), (7, 5), (8, 4), (9, 3)):
-            img.put(DK, to=(x, y, x + 1, y + 3))
+            img.put(TEXT, to=(x, y, x + 1, y + 3))
     return img
 
 
 def _ttk_style(root):
     s = ttk.Style(root)
     s.theme_use('clam')
-    s.configure('Treeview', background=FIELD, fieldbackground=FIELD, foreground=DK, font=F['ui'], rowheight=19,
+    s.configure('Treeview', background=FIELD, fieldbackground=FIELD, foreground=TEXT, font=F['ui'], rowheight=19,
                 borderwidth=0)
-    s.map('Treeview', background=[('selected', ACC)], foreground=[('selected', FIELD)])
-    s.configure('Treeview.Heading', background=FACE, foreground=DK, font=F['ui'], relief='raised', borderwidth=2,
+    s.map('Treeview', background=[('selected', ACC)], foreground=[('selected', SELFG)])
+    s.configure('Treeview.Heading', background=FACE, foreground=TEXT, font=F['ui'], relief='raised', borderwidth=2,
                 lightcolor=HI, darkcolor=SH, bordercolor=DK)
     s.map('Treeview.Heading', background=[('active', FACE)])
-    s.configure('Vertical.TScrollbar', background=FACE, troughcolor=LT, bordercolor=DK, arrowcolor=DK,
+    s.map('Vertical.TScrollbar', background=[('active', LT)])
+    s.configure('Vertical.TScrollbar', background=FACE, troughcolor=LT, bordercolor=DK, arrowcolor=TEXT,
                 lightcolor=HI, darkcolor=SH, gripcount=0, arrowsize=16)
 
 
 def main():
     root = tk.Tk()
     root.withdraw()
+    w.use_theme(library.theme())                         # light / dark, before any widget is made
+    _colors()
     w.init_fonts(root)
     try:                                                   # window + taskbar icon
         if os.name == 'nt':

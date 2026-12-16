@@ -315,3 +315,49 @@ def open_folder(path):
         subprocess.Popen(['open', path])
     else:
         subprocess.Popen(['xdg-open', path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+# ------------------------------------------------------------ light or dark?
+def system_dark():
+    """True when the computer is set to a dark appearance (Windows apps mode, macOS Dark, Linux desktop
+    color-scheme through the XDG portal or GNOME settings). False when unknown."""
+    import subprocess
+    nowin = {'creationflags': 0x08000000} if os.name == 'nt' else {}
+
+    def run(cmd):
+        try:
+            return subprocess.run(cmd, capture_output=True, text=True, timeout=2, **nowin).stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            return ''
+    if os.name == 'nt':
+        try:
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                                r'Software\Microsoft\Windows\CurrentVersion\Themes\Personalize') as k:
+                return winreg.QueryValueEx(k, 'AppsUseLightTheme')[0] == 0
+        except OSError:
+            return False
+    if sys.platform == 'darwin':
+        return run(['defaults', 'read', '-g', 'AppleInterfaceStyle']).lower() == 'dark'
+    out = run(['gdbus', 'call', '--session', '--dest', 'org.freedesktop.portal.Desktop', '--object-path',
+               '/org/freedesktop/portal/desktop', '--method', 'org.freedesktop.portal.Settings.Read',
+               'org.freedesktop.appearance', 'color-scheme'])
+    if 'uint32 1' in out:                       # 1 = prefer dark, 2 = prefer light, 0 = no preference
+        return True
+    if 'uint32 2' in out:
+        return False
+    scheme = run(['gsettings', 'get', 'org.gnome.desktop.interface', 'color-scheme'])
+    if 'dark' in scheme:
+        return True
+    return 'dark' in run(['gsettings', 'get', 'org.gnome.desktop.interface', 'gtk-theme']).lower()
+
+
+THEMES = {'auto': 'Same as the computer', 'light': 'Light', 'dark': 'Dark'}
+
+
+def theme(settings=None):
+    """'light' or 'dark' from the saved choice (auto: follow the computer)."""
+    want = (settings if settings is not None else load_settings()).get('theme', 'auto')
+    if want == 'auto':
+        return 'dark' if system_dark() else 'light'
+    return want if want in ('light', 'dark') else 'light'

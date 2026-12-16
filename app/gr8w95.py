@@ -2,12 +2,41 @@
 import tkinter as tk
 from tkinter import font as tkfont
 
-# GR8DVR palette: beige + dark grey-blue (from the logo). Text DK on FACE = 10:1, FIELD text on ACC = 10:1.
-FACE, HI, LT, SH, DK = '#dcdbe4', '#fbfaff', '#ecebf2', '#8b8aa6', '#0b0f2e'   # pearl (nacre) face
-ACC, ACC_HI = '#0b2a9e', '#3d7be0'          # selection, progress, highlights
-TIP, LINK, FIELD = '#f4f2ff', '#1f3fc8', '#f7f6f2'
-BEIGE, NAVY = '#f0ede6', '#0a1030'          # logo colours
+# GR8DVR palettes. Bevels: HI / LT light edges, SH / DK shadow edges, FACE the surface, FIELD the sunken boxes.
+# TEXT is kept apart from DK (the darkest bevel line) so the dark theme can have light text on dark bevels.
+PALETTES = {
+    # pearl (nacre) face + dark grey-blue from the logo. TEXT on FACE = 10:1, SELFG on ACC = 10:1.
+    'light': dict(FACE='#dcdbe4', HI='#fbfaff', LT='#ecebf2', SH='#8b8aa6', DK='#0b0f2e', TEXT='#0b0f2e',
+                  ACC='#0b2a9e', ACC_HI='#3d7be0', ACCT='#0b2a9e', TIP='#f4f2ff', LINK='#1f3fc8', FIELD='#f7f6f2',
+                  SELFG='#f7f6f2', HALO='#fbfaff', DIM='#454a66', OKC='#1b6b55', BAD='#a8321c',
+                  DIS='#8b8aa6', DIS_SH='#fbfaff'),
+    # night: the same blue-grey family, dark. TEXT on FACE = 11:1, DIM on FACE = 6:1, SELFG on ACC = 6:1.
+    'dark': dict(FACE='#2a2c3a', HI='#4d5068', LT='#393b4e', SH='#17181f', DK='#05060d', TEXT='#e6e5f0',
+                 ACC='#2f55c4', ACC_HI='#5b8cff', ACCT='#93b2ff', TIP='#3a3d55', LINK='#93b2ff', FIELD='#1c1d27',
+                 SELFG='#ffffff', HALO='#0b0c14', DIM='#a7aac4', OKC='#62d2ab', BAD='#ff8a75',
+                 DIS='#6e7190', DIS_SH='#101118'),
+}
+NAMES = ('FACE', 'HI', 'LT', 'SH', 'DK', 'TEXT', 'ACC', 'ACC_HI', 'ACCT', 'TIP', 'LINK', 'FIELD', 'SELFG', 'HALO',
+         'DIM', 'OKC', 'BAD', 'DIS', 'DIS_SH')
+(FACE, HI, LT, SH, DK, TEXT, ACC, ACC_HI, ACCT, TIP, LINK, FIELD, SELFG, HALO,
+ DIM, OKC, BAD, DIS, DIS_SH) = (PALETTES['light'][k] for k in NAMES)
+BEIGE, NAVY = '#f0ede6', '#0a1030'          # logo colours (the same in both themes)
+THEME = 'light'
 F = {}
+
+
+def use_theme(name):
+    """Switch the palette ('light' | 'dark'). Call before any widget is made (the app restarts to change it)."""
+    global THEME
+    THEME = name if name in PALETTES else 'light'
+    globals().update(PALETTES[THEME])
+    RINGS.update({'raised': [(HI, DK), (LT, SH)], 'sunken': [(SH, HI), (DK, LT)], 'etched': [(SH, HI), (HI, SH)],
+                  'thin': [(SH, HI)], 'status': [(SH, HI)]})
+
+
+def colors():
+    """The current palette, for modules that keep their own copy of the names."""
+    return dict(PALETTES[THEME], BEIGE=BEIGE, NAVY=NAVY)
 
 
 def init_fonts(root):
@@ -18,17 +47,20 @@ def init_fonts(root):
              mono=(mono, 9), link=(ui, 9, 'underline'))
     root.option_add('*Font', F['ui'])
     root.option_add('*Background', FACE)
-    root.option_add('*Foreground', DK)
+    root.option_add('*Foreground', TEXT)
+    root.option_add('*insertBackground', TEXT)
     root.option_add('*selectBackground', ACC)
-    root.option_add('*selectForeground', FIELD)
+    root.option_add('*selectForeground', SELFG)
     root.option_add('*Menu.activeBackground', ACC)
-    root.option_add('*Menu.activeForeground', HI)
+    root.option_add('*Menu.activeForeground', SELFG)
+    root.option_add('*disabledForeground', DIS)
+    root.option_add('*troughColor', LT)
     root.option_add('*Menu.relief', 'raised')
     root.configure(bg=FACE)
 
 
-RINGS = {'raised': [(HI, DK), (LT, SH)], 'sunken': [(SH, HI), (DK, LT)], 'etched': [(SH, HI), (HI, SH)],
-         'thin': [(SH, HI)], 'status': [(SH, HI)]}
+RINGS = {}
+use_theme('light')
 
 
 def _ring(parent, tl, br, bg):
@@ -44,7 +76,8 @@ def _ring(parent, tl, br, bg):
 
 class Bevel(tk.Frame):
     """Two-tone Win95 border. Put children into .inner"""
-    def __init__(self, parent, style='raised', bg=FACE, pad=0):
+    def __init__(self, parent, style='raised', bg=None, pad=0):
+        bg = bg or FACE
         super().__init__(parent, bg=FACE)
         f = self
         for tl, br in RINGS[style]:
@@ -101,12 +134,12 @@ class Button(tk.Canvas):
             bevel_lines(self, o, o, w - 1 - o, h - 1 - o, rings)
         d = 1 if down else 0
         if self.enabled:
-            self.create_text(w // 2 + d, h // 2 + d, text=self.text, font=self.font, fill=DK)
+            self.create_text(w // 2 + d, h // 2 + d, text=self.text, font=self.font, fill=TEXT)
         else:
-            self.create_text(w // 2 + 1, h // 2 + 1, text=self.text, font=self.font, fill=HI)
-            self.create_text(w // 2, h // 2, text=self.text, font=self.font, fill=SH)
+            self.create_text(w // 2 + 1, h // 2 + 1, text=self.text, font=self.font, fill=DIS_SH)
+            self.create_text(w // 2, h // 2, text=self.text, font=self.font, fill=DIS)
         if self.focused and self.enabled:
-            self.create_rectangle(4 + d, 4 + d, w - 5 + d, h - 5 + d, outline=DK, dash=(1, 1))
+            self.create_rectangle(4 + d, 4 + d, w - 5 + d, h - 5 + d, outline=TEXT, dash=(1, 1))
 
     def _enter(self, _):
         self.inside = True; self.draw()
@@ -137,7 +170,8 @@ class Button(tk.Canvas):
 
 
 class Check(tk.Frame):
-    def __init__(self, parent, text, var, command=None, radio_value=None, bg=FACE):
+    def __init__(self, parent, text, var, command=None, radio_value=None, bg=None):
+        bg = bg or FACE
         super().__init__(parent, bg=bg)
         self.var, self.value, self.command = var, radio_value, command
         self.c = tk.Canvas(self, width=13, height=13, bg=bg, highlightthickness=0, bd=0)
@@ -170,7 +204,7 @@ class Check(tk.Frame):
             c.create_rectangle(2, 2, 10, 10, fill=FIELD, outline=FIELD)
             if self.var.get():
                 for i, (x, y) in enumerate(((3, 5), (4, 6), (5, 7), (6, 6), (7, 5), (8, 4), (9, 3))):
-                    c.create_line(x, y, x, y + 3, fill=DK)
+                    c.create_line(x, y, x, y + 3, fill=TEXT)
         else:                                         # radio
             c.create_arc(0, 0, 12, 12, start=45, extent=180, style='arc', outline=SH)
             c.create_arc(0, 0, 12, 12, start=225, extent=180, style='arc', outline=HI)
@@ -178,7 +212,7 @@ class Check(tk.Frame):
             c.create_arc(1, 1, 11, 11, start=225, extent=180, style='arc', outline=LT)
             c.create_oval(2, 2, 10, 10, fill=FIELD, outline=FIELD)
             if str(self.var.get()) == str(self.value):
-                c.create_oval(4, 4, 8, 8, fill=DK, outline=DK)
+                c.create_oval(4, 4, 8, 8, fill=TEXT, outline=TEXT)
 
 
 class Tooltip:
@@ -195,8 +229,8 @@ class Tooltip:
         x, y = self.w.winfo_rootx() + 18, self.w.winfo_rooty() + self.w.winfo_height() + 2
         self.tip = t = tk.Toplevel(self.w)
         t.wm_overrideredirect(True)
-        t.configure(bg=DK)
-        tk.Label(t, text=self.text, bg=TIP, fg=DK, justify='left', wraplength=300, padx=5, pady=3,
+        t.configure(bg=DK if THEME == 'light' else SH)
+        tk.Label(t, text=self.text, bg=TIP, fg=TEXT, justify='left', wraplength=300, padx=5, pady=3,
                  font=F['ui']).pack(padx=1, pady=1)
         t.wm_geometry(f'+{x}+{y}')
 
@@ -209,11 +243,12 @@ class Tooltip:
 
 class Help(tk.Canvas):
     """The little (?) button. Hover = yellow tooltip, click = same text in a message box."""
-    def __init__(self, parent, text, bg=FACE):
+    def __init__(self, parent, text, bg=None):
+        bg = bg or FACE
         super().__init__(parent, width=16, height=16, bg=bg, highlightthickness=0, bd=0, cursor='question_arrow')
         bevel_lines(self, 0, 0, 15, 15, RINGS['raised'])
         self.create_rectangle(2, 2, 13, 13, fill=FACE, outline=FACE)
-        self.create_text(8, 8, text='?', font=F['bold'], fill=ACC)
+        self.create_text(8, 8, text='?', font=F['bold'], fill=ACCT)
         Tooltip(self, text)
 
 
@@ -243,10 +278,10 @@ class Progress(tk.Canvas):
         for i in range(n):
             x = 3 + i * (seg + gap)
             self.create_rectangle(x, 3, x + seg - 1, h - 4, fill=ACC, outline=ACC)
-        if self.text:                                     # white halo: readable on the blue segments and the grey
+        if self.text:                                     # halo: readable on the blue segments and the face
             for dx, dy in ((-1, 0), (1, 0), (0, -1), (0, 1)):
-                self.create_text(w // 2 + dx, h // 2 + dy, text=self.text, fill=HI, font=F['bold'])
-            self.create_text(w // 2, h // 2, text=self.text, fill=DK, font=F['bold'])
+                self.create_text(w // 2 + dx, h // 2 + dy, text=self.text, fill=HALO, font=F['bold'])
+            self.create_text(w // 2, h // 2, text=self.text, fill=TEXT, font=F['bold'])
 
 
 class Slider(tk.Canvas):
@@ -285,7 +320,7 @@ class Slider(tk.Canvas):
         bevel_lines(self, 4, 8, w - 5, 11, RINGS['sunken'])
         for i in range(11):
             x = 6 + (w - 12) * i / 10
-            self.create_line(x, 21, x, 25, fill=DK)
+            self.create_line(x, 21, x, 25, fill=TEXT)
         x = 6 + (w - 12) * self.value
         self.create_polygon(x - 5, 1, x + 5, 1, x + 5, 15, x, 20, x - 5, 15, fill=FACE, outline='')
         self.create_line(x - 5, 15, x - 5, 1, x + 5, 1, fill=HI)
@@ -306,7 +341,7 @@ class Dropdown(tk.Frame):
         self.btn = Button(b.inner, '▼', self.open, width=17, height=18)
         self.btn.pack(side='right')
         self.lab.bind('<Button-1>', lambda e: self.open())
-        self.menu = tk.Menu(self, tearoff=0, bg=FIELD, fg=DK, activebackground=ACC, activeforeground=HI, bd=1)
+        self.menu = tk.Menu(self, tearoff=0, bg=FIELD, fg=TEXT, activebackground=ACC, activeforeground=SELFG, bd=1)
         for c in self.choices:
             self.menu.add_command(label=c, command=lambda c=c: self._pick(c))
 
@@ -416,14 +451,15 @@ class Tabs(tk.Frame):
             c.create_line(a, H, a, y + 2, a + 2, y, b - 2, y, fill=HI)
             c.create_line(b - 2, y + 1, b - 1, y + 2, b - 1, H if sel else H - 1, fill=DK)
             c.create_line(b - 2, y + 2, b - 2, H if sel else H - 1, fill=SH)
-            c.create_text((a + b) // 2, y + 10 + (0 if sel else 1), text=t, font=F['ui'], fill=DK)
+            c.create_text((a + b) // 2, y + 10 + (0 if sel else 1), text=t, font=F['ui'], fill=TEXT)
             if sel:
                 c.create_line(a + 1, H - 1, b - 2, H - 1, fill=FACE)
 
 
 class FlyingPapers(tk.Canvas):
     """The classic Win95 'copying files' animation: a sheet flying from folder to folder."""
-    def __init__(self, parent, bg=FACE):
+    def __init__(self, parent, bg=None):
+        bg = bg or FACE
         super().__init__(parent, width=150, height=46, bg=bg, highlightthickness=0, bd=0)
         self.t, self.job = 0, None
         self.draw()
