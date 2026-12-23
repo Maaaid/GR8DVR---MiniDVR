@@ -1,4 +1,4 @@
-"""GR8DVR - MiniDV / Mini DVR toolkit by Buzco (Windows 95 style UI, runs on Windows and macOS)."""
+"""GR8DVR - MiniDV / Mini DVR toolkit by Buzco (Windows 95 style UI, runs on Windows, macOS and Linux)."""
 import datetime
 import os
 import queue
@@ -11,7 +11,13 @@ import webbrowser
 from tkinter import filedialog, messagebox, ttk
 
 if getattr(sys, 'frozen', False):                      # bundled ffmpeg/ffprobe/ffplay live in the unpack dir
-    os.environ['PATH'] = sys._MEIPASS + os.pathsep + os.environ.get('PATH', '')
+    os.environ['PATH'] = os.pathsep.join([sys._MEIPASS, os.path.join(sys._MEIPASS, 'ffbin', 'bin'),  # Linux: ffbin/bin
+                                          os.environ.get('PATH', '')])
+    if sys.platform.startswith('linux'):                # give xdg-open / aplay the system's libraries, not ours
+        if 'LD_LIBRARY_PATH_ORIG' in os.environ:         # (this process already loaded its own: safe to reset)
+            os.environ['LD_LIBRARY_PATH'] = os.environ['LD_LIBRARY_PATH_ORIG']
+        else:
+            os.environ.pop('LD_LIBRARY_PATH', None)
 
 from gr8core import VERSION, accel, convert, firmware, importer, legal, library, looks, procs, sound, vendor, weave  # noqa: E402
 import gr8w95 as w
@@ -347,7 +353,9 @@ class App:
     def restart(self):
         """Start a fresh GR8DVR (no splash) and close this one."""
         env = dict(os.environ)
-        if getattr(sys, 'frozen', False):                    # PyInstaller: a clean new instance, own temp folder
+        if os.environ.get('APPIMAGE'):                       # Linux AppImage: start the AppImage itself again
+            cmd = [os.environ['APPIMAGE'], '--no-splash']
+        elif getattr(sys, 'frozen', False):                  # PyInstaller: a clean new instance, own temp folder
             env['PYINSTALLER_RESET_ENVIRONMENT'] = '1'
             cmd = [sys.executable, '--no-splash']
         else:

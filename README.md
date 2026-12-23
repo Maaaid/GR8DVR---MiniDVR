@@ -9,10 +9,13 @@ capture box for analog / MiniDV camcorders. By Buzco · [gr8success.xyz/pages/gr
 | Windows 10 / 11 | [GR8DVR.exe](https://github.com/buzco/gr8dvr/releases/latest/download/GR8DVR.exe) |
 | macOS 11+ · Apple Silicon (M1-M4) | [GR8DVR-macOS-AppleSilicon.zip](https://github.com/buzco/gr8dvr/releases/latest/download/GR8DVR-macOS-AppleSilicon.zip) |
 | macOS 11+ · Intel | [GR8DVR-macOS-Intel.zip](https://github.com/buzco/gr8dvr/releases/latest/download/GR8DVR-macOS-Intel.zip) |
+| Linux · x86_64 | [GR8DVR-Linux-x86_64.AppImage](https://github.com/buzco/gr8dvr/releases/latest/download/GR8DVR-Linux-x86_64.AppImage) |
 
 GR8DVR is new and not code-signed. **Windows:** "unrecognised app" → More info → Run anyway.
 **macOS:** unzip, drag GR8DVR to Applications, then right-click → Open the first time
 (macOS 15+: System Settings → Privacy & Security → Open Anyway).
+**Linux:** `chmod +x GR8DVR-Linux-x86_64.AppImage`, then run it. To build it yourself: `tools/build_linux.sh`
+(`--install` also adds GR8DVR to your app menu).
 
 ## What the GR8DVR firmware does
 - **True 50i**: every field recorded (stock drops half), centred 704 px D1, always D1 whatever the menu says
@@ -22,7 +25,7 @@ GR8DVR is new and not code-signed. **Windows:** "unrecognised app" → More info
 - **Your start-up defaults**: the builder bakes your chosen look and frame rate into your personal firmware
 - **Per-frame look stamps**: the importer grades each part of a clip with the look you picked while filming
 
-## The GR8DVR app (Windows + macOS)
+## The GR8DVR app (Windows, macOS, Linux)
 - **Import & Convert**: one tab for everything. Finds Mini DVR cards, AVCHD camcorders and camera cards by itself;
   AVCHD (.MTS), DV, AVI, MOV, MKV, VOB… → MP4 / H.265 / ProRes / GIF / MP3 with preview, rotate, date-based names and an
   "already imported" memory. Mini DVR clips are recognised (▶ Mini DVR) and woven 50i → smooth 50p or cinematic 25p,

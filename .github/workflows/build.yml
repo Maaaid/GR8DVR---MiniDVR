@@ -92,8 +92,26 @@ jobs:
           name: GR8DVR-macOS-${{ matrix.label }}
           path: GR8DVR-macOS-${{ matrix.label }}.zip
 
+  linux:
+    runs-on: ubuntu-22.04                  # older glibc: the AppImage then runs on most distributions
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - name: Tcl/Tk libraries (bundled by PyInstaller)
+        run: sudo apt-get update && sudo apt-get install -y libtcl8.6 libtk8.6
+      - name: Build GR8DVR-Linux-x86_64.AppImage (ffmpeg, tests and PyInstaller inside)
+        run: tools/build_linux.sh
+      - name: Smoke test (the AppImage holds the app and a working ffmpeg)
+        run: |
+          cd build && ../dist/GR8DVR-Linux-x86_64.AppImage --appimage-extract >/dev/null
+          test -x squashfs-root/usr/gr8dvr/GR8DVR
+          squashfs-root/usr/gr8dvr/_internal/ffbin/bin/ffmpeg -hide_banner -encoders | grep -c libx264
+      - uses: actions/upload-artifact@v4
+        with: { name: GR8DVR-linux, path: dist/GR8DVR-Linux-x86_64.AppImage }
+
   release:
-    needs: [windows, macos]
+    needs: [windows, macos, linux]
     if: ${{ always() && needs.windows.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
@@ -119,6 +137,8 @@ jobs:
             - macOS 11+ on Intel: GR8DVR-macOS-Intel.zip
               (unzip, drag GR8DVR to Applications, then right-click -> Open the first time;
                on macOS 15+: System Settings -> Privacy & Security -> Open Anyway)
+            - Linux x86_64: GR8DVR-Linux-x86_64.AppImage
+              (make it executable: chmod +x GR8DVR-Linux-x86_64.AppImage, then double-click or run it)
 
             Install guide, FAQ and credits: https://gr8success.xyz/pages/gr8dvr
           files: out/*
