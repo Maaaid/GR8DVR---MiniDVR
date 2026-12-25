@@ -253,16 +253,17 @@ def _rate(fps):
 
 
 def estimate(info, fmt, quality='High', dvr=False, duration=None, size=None, deinterlace=True, smooth=True,
-             gpu=False, fast=False, master=False):
+             gpu=False, fast=False, master=False, wide=False):
     """Rough size in bytes of the converted file (shown as 'about …', used to check the free disk space).
-    dvr: a Mini DVR clip (always an H.264 MP4); smooth: its 50p/60p (False: 25p/30p); master: + the 576i master."""
+    dvr: a Mini DVR clip (always an H.264 MP4); smooth: its 50p/60p (False: 25p/30p); master: + the 576i master;
+    wide: stretched to 16:9 (a third more pixels, but no new detail: about 15 % more bits)."""
     info = info or {}
     dur = duration or info.get('duration') or 0
     if dur <= 0:
         return 0
     k = (GPU_SCALE if gpu else 1.0) * (1.2 if fast else 1.0)
     if dvr:
-        mbps = DVR_MBPS.get(quality, 13.0) * k * (1.0 if smooth else 0.6) + AUDIO_MBPS['aac']
+        mbps = DVR_MBPS.get(quality, 13.0) * k * (1.0 if smooth else 0.6) * (1.15 if wide else 1.0) + AUDIO_MBPS['aac']
         if master:
             mbps += DVR_MBPS['High'] * 0.8
         return int(mbps * 1e6 / 8 * dur)

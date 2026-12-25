@@ -561,6 +561,7 @@ class ClipTab:
         self.look_pick = tk.StringVar(value=looks.AS_FILMED)  # look of the selected Mini DVR clip(s), picked here
         self.view.trace_add('write', lambda *_: self.load_preview())
         self.overscan = tk.BooleanVar(value=True)
+        self.wide = tk.BooleanVar(value=st.get('wide', False))  # Mini DVR: stretch the picture to 16:9
         self.keep576 = tk.BooleanVar(value=False)
         self.keep576.trace_add('write', lambda *_: self._count())
         self.heading = tk.StringVar(value='Looking for your card…')
@@ -571,8 +572,10 @@ class ClipTab:
         self.dest = tk.StringVar()
         self._dest_update()
         self._build(page)
-        for v in (self.fmt, self.quality, self.deint, self.use_looks, self.overscan, self.clean):
+        for v in (self.fmt, self.quality, self.deint, self.use_looks, self.overscan, self.clean, self.wide):
             v.trace_add('write', lambda *_: (self._explain(), self._remember(), self._count()))
+        for v in (self.wide, self.use_looks):                # both change the Mini DVR preview frame
+            v.trace_add('write', lambda *_: self.load_preview())
         page.after(400, self.rescan)
         page.after(3000, self._watch_drives)
 
@@ -652,6 +655,10 @@ class ClipTab:
                      'was picked on the DVR for that clip, and the preview shows it.'),
                     ('Hide edge noise (recommended)', self.overscan,
                      'Trims the noisy analog edges a TV would hide, then scales back to full 4:3 PAL.'),
+                    ('Stretch to 16:9', self.wide,
+                     'Stretches the whole picture sideways to 16:9 (1024×576, NTSC 854×480) instead of 4:3. Nothing is cut off. '
+                     'Use it when the camera plugged into the DVR films in 16:9: it sends a squeezed picture, so people '
+                     'look too thin in 4:3. On a real 4:3 picture everything looks wider.'),
                     ('Clean up the sound (recommended)', self.clean, convert.CLEAN_HELP),
                     ('Also save an untouched 576i master', self.keep576,
                      'An extra file with the original interlaced fields, no looks - for archiving.')):
@@ -701,6 +708,12 @@ class ClipTab:
             r.pack(fill='x', pady=(3, 0))
             w.Check(r, 'Mini DVR: clean up sound', self.clean).pack(side='left')
             w.Help(r, convert.CLEAN_HELP).pack(side='right')
+            r = tk.Frame(g)
+            r.pack(fill='x', pady=(3, 0))
+            w.Check(r, 'Mini DVR: stretch to 16:9', self.wide).pack(side='left')
+            w.Help(r, 'Stretches the whole picture sideways to 16:9 (1024×576, NTSC 854×480) instead of 4:3. Nothing is cut off. '
+                     'Use it when the camera plugged into the DVR films in 16:9: it sends a squeezed picture, so people '
+                     'look too thin in 4:3. On a real 4:3 picture everything looks wider.').pack(side='right')
         g = w.group(row, 'Exact conversion settings for the selected clip')
         g.pack(side='left', fill='both', expand=True)
         eb = w.Bevel(g, 'sunken', bg=FIELD)
@@ -793,7 +806,8 @@ class ClipTab:
     def _remember(self):
         library.save_settings(**{f'{self.kind}_base': self.base.get(), f'{self.kind}_extra': self.extra,
                                  'fmt': self.fmt.get(), 'quality': self.quality.get(),
-                                 'looks': self.use_looks.get(), 'clean_audio': self.clean.get()})
+                                 'looks': self.use_looks.get(), 'clean_audio': self.clean.get(),
+                                 'wide': self.wide.get()})
 
     def _dest_update(self):
         self.dest.set(library.dated_dir(self.base.get()) + os.sep)
@@ -881,7 +895,8 @@ class ClipTab:
         return convert.estimate(r['info'], self.fmt.get(), self.quality.get() if not dvr else 'High', dvr=dvr,
                                 duration=r.get('real_dur'), size=size, deinterlace=self.deint.get(),
                                 smooth=not st or looks.fps_mode(st) == 1, gpu=bool(accel.active()),
-                                fast=accel.preset() == 'superfast', master=dvr and self.keep576.get())
+                                fast=accel.preset() == 'superfast', master=dvr and self.keep576.get(),
+                                wide=dvr and self.wide.get())
 
     def _speed(self):
         if accel.CONFIG['speed'] != self.speed.get() and self.speed.get() in accel.SPEEDS:
@@ -1357,12 +1372,12 @@ class ClipTab:
                 else:
                     used += ' (as filmed)'
                 ntsc = (r['info'] or {}).get('height') == 240
-                ow, oh = looks.out_size(480 if ntsc else 576)
+                ow, oh = looks.out_size(480 if ntsc else 576, self.wide.get())
                 sm, ci = ('60p', '30p') if ntsc else ('50p', '25p')
                 txt = (f"Mini DVR clip ({'NTSC' if ntsc else 'PAL'}) · weave both fields → "
                        f"{sm + ' smooth' if looks.fps_mode(st) else ci + ' cinematic'} "
                        f"(as recorded) · {'TV-style edge crop' if self.overscan.get() else 'full frame'} → "
-                       f"{ow}×{oh} 4:3\nLook: {used}"
+                       f"{ow}×{oh} {'16:9 (stretched)' if self.wide.get() else '4:3'}\nLook: {used}"
                        f"{' · ' + ROT_NAMES[r['rotate']] if r['rotate'] != '0°' else ''}\n"
                        f"H.264 · {accel.describe()} · AAC 192 kbit/s 48 kHz"
                        f"{', ' + convert.CLEAN_DESC if self.clean.get() else ''}, MP4\nSaved as: {name}_"
@@ -1458,7 +1473,11 @@ class ClipTab:
             t = self.slider.value * max(0.0, (info.get('duration') or 0) - 0.2)
             size, lk, lfps = None, None, 0
             if r.get('dvr') and not res:
-                size = '256:192' if r['rotate'] in ('0°', '180°') else '144:192'
+                upright = r['rotate'] in ('0°', '180°')
+                if self.wide.get():
+                    size = '256:144' if upright else '108:192'
+                else:
+                    size = '256:192' if upright else '144:192'
                 lk, lfps = self._preview_look(r, self.slider.value)
             png = (convert.preview_png(res or r['path'], t, '0°' if res else r['rotate'], width=256, info=info,
                                        size=size, look=lk, look_fps=lfps) if info.get('video') else b'')
@@ -1497,7 +1516,8 @@ class ClipTab:
             return open_file(res)
         vf = convert.ROTATIONS.get(r['rotate']) or 'null'
         if r.get('dvr'):
-            vf = 'scale=768:576,' + vf
+            ow, oh = looks.out_size(480 if (r.get('info') or {}).get('height') == 240 else 576, self.wide.get())
+            vf = f'scale={ow}:{oh},' + vf
             lk = r['look']
             if lk:                                           # the look picked in the app, to see it move
                 fps = 60 if (r.get('info') or {}).get('height') == 240 else 50
@@ -1538,6 +1558,7 @@ class ClipTab:
         out = library.dated_dir(self.base.get())
         opts = dict(fmt=self.fmt.get(), quality=self.quality.get(), deint=self.deint.get(),
                     looks=self.use_looks.get(), overscan=self.overscan.get(), keep=self.keep576.get(),
+                    wide=self.wide.get(),
                     clean=self.clean.get())
         threading.Thread(target=self._run, args=(jobs, out, opts), daemon=True).start()
 
@@ -1597,7 +1618,8 @@ class ClipTab:
                                                     out_name=self._free(out, stem, '_GR8DVR.mp4' if graded
                                                                         else '_original.mp4'),
                                                     log=lambda m: None, rotate=r['rotate'],
-                                                    clean_audio=o.get('clean', True), look=r['look'])
+                                                    clean_audio=o.get('clean', True), look=r['look'],
+                                                    wide=o.get('wide', False))
                     finally:
                         sys.stdout = sys.__stdout__
                 else:

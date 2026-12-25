@@ -100,15 +100,25 @@ def vf(look, fps=50):
 # Overscan crop (as a CRT hid it): drops the bottom lines where the DVR's encoder can overtake the capture,
 # the WSS dots on the top line and the side edges; keeps 4:3, square pixels.
 # PAL 576 lines -> 768x576, NTSC 480 lines -> 640x480 (both square-pixel 4:3).
-OVERSCAN = 'crop=660:540:30:4,scale=768:576:flags=lanczos,setsar=1'
-FULL = 'scale=768:576:flags=lanczos,setsar=1'
-OVERSCAN_NTSC = 'crop=660:450:30:3,scale=640:480:flags=lanczos,setsar=1'
-FULL_NTSC = 'scale=640:480:flags=lanczos,setsar=1'
+# wide (the "Stretch to 16:9" option): the same picture stretched sideways to 1024x576 / 854x480, for cameras that
+# film 16:9 and send it squeezed into the 4:3 analog picture (people look too thin in 4:3).
+OVERSCAN_CROP = {576: 'crop=660:540:30:4', 480: 'crop=660:450:30:3'}
 
 
-def out_size(lines):
+def out_size(lines, wide=False):
     """Output frame size for a woven picture of `lines` lines (576 PAL / 480 NTSC)."""
-    return (640, 480) if lines and lines <= 480 else (768, 576)
+    ntsc = bool(lines) and lines <= 480
+    if wide:
+        return (854, 480) if ntsc else (1024, 576)
+    return (640, 480) if ntsc else (768, 576)
+
+
+def scale(lines=576, overscan=True, wide=False):
+    """Crop (overscan) and scale to the square-pixel output size."""
+    ntsc = bool(lines) and lines <= 480
+    w, h = out_size(lines, wide)
+    crop = OVERSCAN_CROP[480 if ntsc else 576] + ',' if overscan else ''
+    return f'{crop}scale={w}:{h}:flags=lanczos,setsar=1'
 
 
 def stamps(avi):
@@ -159,12 +169,11 @@ def fps_mode(st):
     return 1 if not st or sum(m for m, _ in st) * 2 >= len(st) else 0
 
 
-def filter_graph(segs, overscan=True, looks=True, pre='', lines=576, fps=50):
+def filter_graph(segs, overscan=True, looks=True, pre='', lines=576, fps=50, wide=False):
     """One branch per segment: trim, base (deinterlace/crop/scale), its look; then concat into [v].
-    `fps` is the output frame rate, which the time-based effects use to keep the same feel at 25p and 50p."""
-    ntsc = bool(lines) and lines <= 480
-    scale = (OVERSCAN_NTSC if ntsc else OVERSCAN) if overscan else (FULL_NTSC if ntsc else FULL)
-    base = (pre + ',' if pre else '') + scale
+    `fps` is the output frame rate, which the time-based effects use to keep the same feel at 25p and 50p.
+    wide: stretch to 16:9 (see out_size)."""
+    base = (pre + ',' if pre else '') + scale(lines, overscan, wide)
     if not looks:
         segs = [(0.0, None, 0)]
     fc, labels = [], []

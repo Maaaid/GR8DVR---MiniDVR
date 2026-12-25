@@ -330,7 +330,13 @@ class Slider(tk.Canvas):
 
 
 class Dropdown(tk.Frame):
-    """Win95 combo box (sunken white field + arrow button) with a popup menu."""
+    """Win95 combo box (sunken white field + arrow button) with a popup menu.
+
+    The list opens on a click and closes on the next one (on the field or the arrow), on a click anywhere else in
+    the app, or with Escape - not only by picking a choice."""
+    _open = None                                       # the dropdown whose list is showing, if any
+    _hooked = False
+
     def __init__(self, parent, var, choices, width=34, command=None):
         super().__init__(parent, bg=FACE)
         self.var, self.choices, self.command = var, list(choices), command
@@ -338,12 +344,24 @@ class Dropdown(tk.Frame):
         b.pack(fill='x')
         self.lab = tk.Label(b.inner, textvariable=var, bg=FIELD, anchor='w', width=width, padx=3, cursor='hand2')
         self.lab.pack(side='left', fill='x', expand=True)
-        self.btn = Button(b.inner, '▼', self.open, width=17, height=18)
+        self.btn = Button(b.inner, '\u25bc', self.open, width=17, height=18)
         self.btn.pack(side='right')
         self.lab.bind('<Button-1>', lambda e: self.open())
         self.menu = tk.Menu(self, tearoff=0, bg=FIELD, fg=TEXT, activebackground=ACC, activeforeground=SELFG, bd=1)
         for c in self.choices:
             self.menu.add_command(label=c, command=lambda c=c: self._pick(c))
+        self.menu.bind('<Unmap>', lambda e: self._closed())
+        self.menu.bind('<Escape>', lambda e: self.close())
+        if not Dropdown._hooked:                       # one app-wide hook: a click outside the open list closes it
+            Dropdown._hooked = True
+            self.bind_all('<ButtonPress>', Dropdown._click_anywhere, add='+')
+            self.bind_all('<Escape>', lambda e: Dropdown._open and Dropdown._open.close(), add='+')
+
+    @staticmethod
+    def _click_anywhere(e):
+        d = Dropdown._open
+        if d is not None and not str(e.widget).startswith(str(d)):   # its own field, arrow and menu are inside it
+            d.close()
 
     def set_choices(self, choices):
         self.choices = list(choices)
@@ -352,12 +370,27 @@ class Dropdown(tk.Frame):
             self.menu.add_command(label=c, command=lambda c=c: self._pick(c))
 
     def _pick(self, c):
+        self._closed()
         self.var.set(c)
         if self.command:
             self.command()
 
+    def _closed(self):
+        if Dropdown._open is self:
+            Dropdown._open = None
+
+    def close(self):
+        self.menu.unpost()
+        self._closed()
+
     def open(self):
+        """Show the list; a second click while it shows closes it."""
+        if Dropdown._open is self:
+            return self.close()
+        if Dropdown._open is not None:
+            Dropdown._open.close()
         self.menu.post(self.winfo_rootx(), self.winfo_rooty() + self.winfo_height())
+        Dropdown._open = self
 
 
 class Field(tk.Frame):

@@ -22,9 +22,10 @@ def weave_args(bob=True, encoder=None):
 
 
 def import_clip(src, dst_dir, use_looks=True, overscan=True, keep_576i=False, log=print, out_name=None, rotate='0°',
-                clean_audio=True, quality='High', look=None):
+                clean_audio=True, quality='High', look=None, wide=False):
     """Returns the list of files written. out_name = file name without extension. look: None = the looks picked on
     the DVR while filming (its per-frame stamps; none when use_looks is off), 0-8 = that look on the whole clip.
+    wide: stretch the picture to 16:9 (looks.out_size); the 576i master stays as recorded.
 
     One pass: weave.py streams the woven frames straight into the ffmpeg that deinterlaces, crops, grades with the
     looks, cleans the sound (clean_audio: convert.CLEAN_AF) and encodes - on the GPU or the CPU as the advanced
@@ -48,7 +49,7 @@ def import_clip(src, dst_dir, use_looks=True, overscan=True, keep_576i=False, lo
         dein = 'bwdif=mode=send_field:parity=tff' if p50 else 'bwdif=mode=send_frame:parity=tff'
         fps = w['field_rate'] if p50 else w['field_rate'] / 2      # output frame rate, for the moving looks
         graph = looks.filter_graph(segs, overscan, True, pre=f"setfield=tff,{dein},setsar={w['sar']}",
-                                   lines=w['height'], fps=fps)
+                                   lines=w['height'], fps=fps, wide=wide)
         vout = '[v]'
         if ROTATIONS.get(rotate):
             graph += f';[v]{ROTATIONS[rotate]}[vr]'

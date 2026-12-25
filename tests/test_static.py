@@ -27,6 +27,11 @@ assert looks.is_graded(8, False), 'a look picked in the app is applied even with
 assert all(looks.from_label(looks.choice_label(n)) == n for n in [None, *looks.LOOKS])
 assert len(looks.CHOICES) == 10 and all(looks.vf(n).startswith('[in]') and looks.vf(n).endswith('[out]')
                                        for n in looks.LOOKS)
+# Stretch to 16:9: the whole picture, wider; 4:3 unchanged
+assert looks.scale(576) == 'crop=660:540:30:4,scale=768:576:flags=lanczos,setsar=1'
+assert looks.scale(480, overscan=False) == 'scale=640:480:flags=lanczos,setsar=1'
+assert looks.out_size(576, True) == (1024, 576) and looks.out_size(480, True) == (854, 480)
+assert 'crop=660:540:30:4,scale=1024:576' in looks.filter_graph([(0, None, 1)], wide=True)
 print('looks ok')
 print('static tests ok:', fw['name'], fw['version'], len(fw['patches']), 'patches')
 firmware.build(b, 4, 0); print('build from bundled firmware ok')
