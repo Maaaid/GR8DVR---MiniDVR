@@ -558,6 +558,7 @@ class ClipTab:
         self.speed.trace_add('write', lambda *_: self._speed())
         self.auto_tick, self.recent_win = set(), None
         self.view = tk.StringVar(value='src')                # preview: 'src' original clip | 'out' converted video
+        self.look_pick = tk.StringVar(value=looks.AS_FILMED)  # look of the selected Mini DVR clip(s), picked here
         self.view.trace_add('write', lambda *_: self.load_preview())
         self.overscan = tk.BooleanVar(value=True)
         self.keep576 = tk.BooleanVar(value=False)
@@ -646,8 +647,9 @@ class ClipTab:
             for text, var, tip in (
                     ('Apply the looks picked on the DVR', self.use_looks,
                      'GR8DVR firmware stamps the look number (0-8) into every frame. ON = the import applies '
-                     'the matching colour look, also when you switched looks mid-recording. OFF = untouched '
-                     'colours.'),
+                     'the matching look or effect, also when you switched looks mid-recording. OFF = untouched '
+                     'colours.\n\nRather choose after filming? Pick a look under the preview: it replaces what '
+                     'was picked on the DVR for that clip, and the preview shows it.'),
                     ('Hide edge noise (recommended)', self.overscan,
                      'Trims the noisy analog edges a TV would hide, then scales back to full 4:3 PAL.'),
                     ('Clean up the sound (recommended)', self.clean, convert.CLEAN_HELP),
@@ -691,7 +693,8 @@ class ClipTab:
             w.Help(r, 'Mini DVR clips (marked ▶ Mini DVR) are recognised by themselves and always come out as '
                       'smooth MP4: both half-pictures woven together, real speed, sound in sync.\n\n'
                       'Apply looks: GR8DVR firmware stamps the look number (0-8) into every frame - ON applies '
-                      'the matching colour look, also when you switched mid-recording. OFF = original colours.'
+                      'the matching look or effect, also when you switched mid-recording. OFF = original colours. '
+                      'A look picked under the preview replaces the DVR\'s choice for that clip.'
                       '\n\nHide edges: trims the noisy analog edges a TV would hide, then scales back to full '
                       '4:3.').pack(side='right')
             r = tk.Frame(g)
@@ -726,6 +729,16 @@ class ClipTab:
         w.Button(r, 'Play', self.play, width=82).pack(side='left')
         r = tk.Frame(g)
         r.pack(fill='x', pady=(4, 0))
+        tk.Label(r, text='Look:', anchor='w').pack(side='left')
+        w.Dropdown(r, self.look_pick, looks.CHOICES, width=20, command=self.pick_look).pack(side='left', padx=(4, 0))
+        w.Help(r, 'Mini DVR clips: choose the look here, after filming, while you see it in the preview.\n\n'
+                  'As filmed = the looks picked with the DVR\'s \u25b6 button while filming (also when you '
+                  'switched mid-recording). Any other choice puts that look on the whole clip instead.\n\n'
+                  + '\n'.join(f'{n} {looks.LOOKS[n][0]}: {looks.LOOKS[n][1]}' for n in looks.LOOKS)
+                  + '\n\nLight Trails and Trichrome react to movement: press Play to see them move. '
+                  'Select several clips to give them all the same look.').pack(side='right')
+        r = tk.Frame(g)
+        r.pack(fill='x', pady=(4, 0))
         w.Check(r, 'Original', self.view, radio_value='src').pack(side='left')
         w.Check(r, 'Converted', self.view, radio_value='out').pack(side='left', padx=(8, 0))
         w.Button(r, 'Show file', self.show_file, width=82).pack(side='right')
@@ -747,10 +760,10 @@ class ClipTab:
                   'not its name): those show "Imported", so you never convert the same clip twice by accident.'
                   + ('\n\nDrag videos or a folder from your file manager and drop them on the list to add them.'
                      if self.app.dnd else '')).pack(side='left', padx=6)
-        cols = ('clip', 'rec', 'len', 'type', 'orient', 'size', 'status')
+        cols = ('clip', 'rec', 'len', 'type', 'orient', 'look', 'size', 'status')
         self.tree = ttk.Treeview(g, columns=cols, show='tree headings', selectmode='extended', height=4)
         heads = {'#0': ('', 30), 'clip': ('Clip', 90), 'rec': ('Recorded', 108), 'len': ('Length', 54),
-                 'type': ('Type', 112), 'orient': ('Orientation', 74), 'size': ('Size', 58),
+                 'type': ('Type', 112), 'orient': ('Orientation', 74), 'look': ('Look', 96), 'size': ('Size', 58),
                  'status': ('Status', 100)}
         for c, (t, wd) in heads.items():
             self.tree.heading(c, text=t, anchor='w')
@@ -1143,9 +1156,9 @@ class ClipTab:
             except OSError:
                 sz = '?'
             iid = self.tree.insert('', 'end', image=self.box_off, values=(os.path.basename(c), '', '', '', 'Normal',
-                                                                 sz, 'Checking…'))
+                                                                 '', sz, 'Checking…'))
             self.rows[iid] = {'path': c, 'info': None, 'fp': None, 'when': None, 'rotate': '0°', 'tick': False,
-                              'state': 'checking', 'stamps': None}
+                              'state': 'checking', 'stamps': None, 'look': None}
         if not clips:
             self.helix.set_state('idle')
             self.heading.set('No clips yet')
@@ -1256,7 +1269,8 @@ class ClipTab:
                        tags=(r['state'],) + (('dvr',) if r.get('dvr') and r['state'] == 'new' else ()),
                        values=(os.path.basename(r['path']), when, hms(r.get('real_dur', i.get('duration'))),
                                self._type(r),
-                               ROT_NAMES[r['rotate']], library.human_size(os.path.getsize(r['path'])), status))
+                               ROT_NAMES[r['rotate']], self._look_txt(r),
+                               library.human_size(os.path.getsize(r['path'])), status))
         self._count()
         if iid in self.tree.selection():
             self._explain()
@@ -1311,6 +1325,8 @@ class ClipTab:
 
     def on_select(self):
         iid, r = self.current()
+        if r:
+            self.look_pick.set(looks.choice_label(r['look'] if r.get('dvr') else None))
         self._explain()
         if r:
             if self.slider.value == 0:
@@ -1331,19 +1347,26 @@ class ClipTab:
             name = self._out_name(r)
             if r.get('dvr'):
                 st = r['stamps'] or []
-                segs = looks.segments([p for _, p in st]) if self.use_looks.get() else []
+                segs = looks.clip_segments(st, r['look'], self.use_looks.get())
                 used = ', '.join(f'{p} {looks.LOOKS[p][0]}' for p in sorted({p for _, _, p in segs})) or 'none'
+                graded = looks.is_graded(r['look'], self.use_looks.get())
+                if r['look'] is not None:
+                    used += ' (picked in GR8DVR, whole clip)'
+                elif not self.use_looks.get():
+                    used = 'off (original colours)'
+                else:
+                    used += ' (as filmed)'
                 ntsc = (r['info'] or {}).get('height') == 240
                 ow, oh = looks.out_size(480 if ntsc else 576)
                 sm, ci = ('60p', '30p') if ntsc else ('50p', '25p')
                 txt = (f"Mini DVR clip ({'NTSC' if ntsc else 'PAL'}) · weave both fields → "
                        f"{sm + ' smooth' if looks.fps_mode(st) else ci + ' cinematic'} "
                        f"(as recorded) · {'TV-style edge crop' if self.overscan.get() else 'full frame'} → "
-                       f"{ow}×{oh} 4:3\nLooks: {used if self.use_looks.get() else 'off (original colours)'}"
+                       f"{ow}×{oh} 4:3\nLook: {used}"
                        f"{' · ' + ROT_NAMES[r['rotate']] if r['rotate'] != '0°' else ''}\n"
                        f"H.264 · {accel.describe()} · AAC 192 kbit/s 48 kHz"
                        f"{', ' + convert.CLEAN_DESC if self.clean.get() else ''}, MP4\nSaved as: {name}_"
-                       f"{'GR8DVR' if self.use_looks.get() else 'original'}.mp4"
+                       f"{'GR8DVR' if graded else 'original'}.mp4"
                        f" (about {library.human_size(self._estimate(r))})")
             else:
                 txt = convert.describe(r['info'], self.fmt.get(), self.quality.get(), r['rotate'],
@@ -1375,6 +1398,40 @@ class ClipTab:
             self._row(self.scan_id, iid)
         self.load_preview()
 
+    @staticmethod
+    def _look_txt(r):
+        if not r.get('dvr'):
+            return ''
+        return looks.choice_label(r['look'])
+
+    def pick_look(self):
+        """The look picked under the preview goes to every selected Mini DVR clip."""
+        lk = looks.from_label(self.look_pick.get())
+        sel = [i for i in self.tree.selection() if i in self.rows and self.rows[i].get('dvr')]
+        if not sel:
+            self.status.set('Looks are for Mini DVR clips (marked ▶ Mini DVR): select one first.')
+            return
+        for iid in sel:
+            self.rows[iid]['look'] = lk
+            self._row(self.scan_id, iid)
+        self._explain()
+        if self.view.get() == 'src':
+            self.load_preview()
+        else:
+            self.view.set('src')                             # the trace reloads the preview
+
+    def _preview_look(self, r, frac):
+        """(look, fps it is tuned for) to show on a Mini DVR preview frame at `frac` of the clip, or (None, 0)."""
+        if not r.get('dvr'):
+            return None, 0
+        fps = 60 if (r.get('info') or {}).get('height') == 240 else 50
+        if r['look'] is not None:
+            return r['look'], fps
+        st = r.get('stamps') or []
+        if not self.use_looks.get() or not st:
+            return None, 0
+        return st[min(len(st) - 1, int(frac * len(st)))][1], fps
+
     def load_preview(self):
         iid, r = self.current()
         if not r:
@@ -1399,11 +1456,12 @@ class ClipTab:
             except Exception:                                # noqa: BLE001
                 info = {'duration': 0}
             t = self.slider.value * max(0.0, (info.get('duration') or 0) - 0.2)
-            size = None
+            size, lk, lfps = None, None, 0
             if r.get('dvr') and not res:
                 size = '256:192' if r['rotate'] in ('0°', '180°') else '144:192'
+                lk, lfps = self._preview_look(r, self.slider.value)
             png = (convert.preview_png(res or r['path'], t, '0°' if res else r['rotate'], width=256, info=info,
-                                       size=size) if info.get('video') else b'')
+                                       size=size, look=lk, look_fps=lfps) if info.get('video') else b'')
             self.app.post(self.show_preview, token, png, info, t)
         threading.Thread(target=work, daemon=True).start()
 
@@ -1440,6 +1498,10 @@ class ClipTab:
         vf = convert.ROTATIONS.get(r['rotate']) or 'null'
         if r.get('dvr'):
             vf = 'scale=768:576,' + vf
+            lk = r['look']
+            if lk:                                           # the look picked in the app, to see it move
+                fps = 60 if (r.get('info') or {}).get('height') == 240 else 50
+                vf = f'[in]{vf}[pl0];' + looks.LOOKS[lk][2]('pl0', 'out', fps)
         if shutil.which('ffplay'):
             subprocess.Popen(['ffplay', '-hide_banner', '-loglevel', 'error', '-autoexit', '-window_title',
                               os.path.basename(r['path']), '-vf', vf, r['path']],
@@ -1488,7 +1550,7 @@ class ClipTab:
     def _set_status(self, iid, text, tag=None):
         if iid in self.rows:
             vals = list(self.tree.item(iid, 'values'))
-            vals[6] = text
+            vals[-1] = text
             self.tree.item(iid, values=vals, **({'tags': (tag,)} if tag else {}))
 
     def _run(self, jobs, out, o):
@@ -1529,12 +1591,13 @@ class ClipTab:
                     # one pass: weave's % of fields read is the progress of the whole import
                     sys.stdout = _QWriter(lambda s: [prog(int(m) / 100) for m in re.findall(r'(\d+)%', s)[-1:]])
                     try:
+                        graded = looks.is_graded(r['look'], o.get('looks', True))
                         outs = importer.import_clip(r['path'], out, use_looks=o.get('looks', True),
                                                     overscan=o.get('overscan', True), keep_576i=o.get('keep', False),
-                                                    out_name=self._free(out, stem, '_GR8DVR.mp4' if o.get('looks', True)
+                                                    out_name=self._free(out, stem, '_GR8DVR.mp4' if graded
                                                                         else '_original.mp4'),
                                                     log=lambda m: None, rotate=r['rotate'],
-                                                    clean_audio=o.get('clean', True))
+                                                    clean_audio=o.get('clean', True), look=r['look'])
                     finally:
                         sys.stdout = sys.__stdout__
                 else:
@@ -1710,7 +1773,8 @@ class FirmwareTab:
         self.text('This wizard makes a personal GR8DVR firmware file for the small 3-button FPV "Mini DVR" '
                   '(53×33 mm, 400 mAh, MENU ◀ ▶ buttons) and puts it on its microSD card.')
         self.text('With GR8DVR your DVR records true 50i/60i fields (smooth like the camcorder), at the finest '
-                  'quality, with 9 colour looks you pick live:')
+                  'quality, with 9 looks you pick live - or later in the app, '
+                  'while you see them (Import & Convert tab):')
         g = w.group(self.body, 'Buttons with GR8DVR')
         g.pack(fill='x', pady=(0, 8))
         for k, d in (('MENU', 'start / stop recording'), ('▶', 'next look 0 → 8 (the LED blinks the number)'),
@@ -1841,8 +1905,9 @@ class FirmwareTab:
         r.pack(fill='x', pady=(2, 0))
         self.look_desc = tk.Label(r, text='', anchor='w', fg=DIM, wraplength=600, justify='left')
         self.look_desc.pack(side='left', fill='x', expand=True)
-        w.Help(r, 'Looks are colour styles. They are applied when you import with GR8DVR (Import & Convert tab), '
-                  'so the raw recording always stays clean - you can turn looks off at import time. '
+        w.Help(r, 'Looks are colour styles and effects. They are applied when you import with GR8DVR (Import & '
+                  'Convert tab), so the raw recording always stays clean - you can turn looks off at import time, '
+                  'or pick another look for a clip there while you see it in the preview. '
                   'On the DVR, the \u25b6 button cycles through all 9 while you film.').pack(side='right', padx=6)
         self._look_desc()
         g = w.group(self.body, 'Your camcorder & start-up frame rate')

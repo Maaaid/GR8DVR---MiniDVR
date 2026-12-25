@@ -12,6 +12,22 @@ assert max(o + len(b) // 2 for o, a, b in fw['patches']) <= fw['ram_size']
 assert sum(len(b) // 2 for o, a, b in fw['patches']) < 8192, 'patch data only, no vendor image'
 g = looks.filter_graph(looks.segments([1] * 10 + [5] * 10 + [0] * 5))
 assert g.count('[0:v]trim') == 3 and 'concat=n=3' in g
+# 1.2 looks: Thermal moved to slot 2, the moving looks build their own small graphs
+g = looks.filter_graph([(0, 1, 1), (1, 2, 2), (2, None, 7)], fps=25)
+assert 'pseudocolor=preset=inferno' in g and 'tpad=start=2' in g and g.endswith('concat=n=3:v=1:a=0[v]')
+assert 'tpad=start=3' in looks.filter_graph([(0, None, 7)], fps=50), 'colour ghosts timed by the output fps'
+assert [looks.LOOKS[n][0] for n in (2, 6, 7, 8)] == ['Thermal', 'Light Trails', 'Trichrome', 'Halation']
+# look picked in the app after filming: it replaces the DVR stamps on the whole clip
+st = [(1, 1)] * 10 + [(1, 5)] * 10
+assert looks.clip_segments(st) == looks.segments([1] * 10 + [5] * 10)
+assert looks.clip_segments(st, look=6) == [(0.0, None, 6)] == looks.clip_segments(st, look=6, use_looks=False)
+assert looks.clip_segments(st, use_looks=False) == [(0.0, None, 0)]
+assert looks.is_graded(None, True) and not looks.is_graded(None, False) and not looks.is_graded(0, True)
+assert looks.is_graded(8, False), 'a look picked in the app is applied even with the DVR looks off'
+assert all(looks.from_label(looks.choice_label(n)) == n for n in [None, *looks.LOOKS])
+assert len(looks.CHOICES) == 10 and all(looks.vf(n).startswith('[in]') and looks.vf(n).endswith('[out]')
+                                       for n in looks.LOOKS)
+print('looks ok')
 print('static tests ok:', fw['name'], fw['version'], len(fw['patches']), 'patches')
 firmware.build(b, 4, 0); print('build from bundled firmware ok')
 

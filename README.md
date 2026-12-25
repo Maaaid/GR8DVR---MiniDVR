@@ -36,7 +36,16 @@ GR8DVR is new and not code-signed. **Windows:** "unrecognised app" → More info
 - Run from source on any OS: `pip install numpy tkinterdnd2` (tkinterdnd2 is optional: drag and drop), install ffmpeg, then `python app/gr8dvr.py`.
 
 ## Looks
-0 None · 1 Black Fix · 2 Soft Cinema · 3 Dusk Split · 4 Teal & Orange · 5 Thermal · 6 Viridis · 7 Turbo · 8 Aerochrome IR
+0 None · 1 Black Fix · 2 Thermal · 3 Viridis · 4 Turbo · 5 Aerochrome IR · 6 Light Trails · 7 Trichrome · 8 Halation
+
+Slots 6-8 react to what is in front of the lens: **Light Trails** (bright lights leave comet tails when things move),
+**Trichrome** (red, green and blue taken a moment apart: movement splits into rainbow ghosts), **Halation** (film glow
+around bright light). This line-up comes from GR8DVR 1.2 (the base project); clips filmed on the older looks 2-8 import
+with the new look in the same slot. No re-flash is needed: the looks are applied by the app.
+
+**Pick the look after filming:** the DVR has no screen, so you can also choose the look in the app. Select a Mini DVR
+clip, pick a look under the preview (the preview shows it, Play shows the moving looks), then import. *As filmed* keeps
+the looks chosen with the ▶ button; any other choice puts that look on the whole clip.
 
 ## Credits & licences
 - Built on **[open-minidvr-50i](https://github.com/eonflux7/open-minidvr-50i)** by eonflux7 (MIT): 50i capture,

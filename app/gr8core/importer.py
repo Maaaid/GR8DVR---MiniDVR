@@ -22,8 +22,9 @@ def weave_args(bob=True, encoder=None):
 
 
 def import_clip(src, dst_dir, use_looks=True, overscan=True, keep_576i=False, log=print, out_name=None, rotate='0°',
-                clean_audio=True, quality='High'):
-    """Returns the list of files written. out_name = file name without extension.
+                clean_audio=True, quality='High', look=None):
+    """Returns the list of files written. out_name = file name without extension. look: None = the looks picked on
+    the DVR while filming (its per-frame stamps; none when use_looks is off), 0-8 = that look on the whole clip.
 
     One pass: weave.py streams the woven frames straight into the ffmpeg that deinterlaces, crops, grades with the
     looks, cleans the sound (clean_audio: convert.CLEAN_AF) and encodes - on the GPU or the CPU as the advanced
@@ -34,19 +35,20 @@ def import_clip(src, dst_dir, use_looks=True, overscan=True, keep_576i=False, lo
     os.makedirs(dst_dir, exist_ok=True)
     st = looks.stamps(src)
     p50 = looks.fps_mode(st) == 1
-    out = os.path.join(dst_dir, stem + ('_GR8DVR.mp4' if use_looks else '_original.mp4'))
+    graded = looks.is_graded(look, use_looks)
+    out = os.path.join(dst_dir, stem + ('_GR8DVR.mp4' if graded else '_original.mp4'))
     v = accel.video('h264', quality)
     log(f'{name}: weaving, grading and encoding -> {os.path.basename(out)} '
         f'({"50p/60p smooth" if p50 else "25p/30p cinematic"}, {v["gpu"] or "CPU"})')
 
     def encoder(w):
-        segs = looks.segments([p for _, p in st], rate=w['field_rate']) if use_looks else [(0.0, None, 0)]
+        segs = looks.clip_segments(st, look, use_looks, rate=w['field_rate'])
         for a, b, p in segs:
-            if b is not None:
-                log(f'  {a:7.2f}s - {b:7.2f}s  preset {p} {looks.LOOKS[p][0]}')
+            log(f"  {a:7.2f}s - {'end' if b is None else f'{b:7.2f}s'}  look {p} {looks.LOOKS[p][0]}")
         dein = 'bwdif=mode=send_field:parity=tff' if p50 else 'bwdif=mode=send_frame:parity=tff'
-        graph = looks.filter_graph(segs, overscan, use_looks, pre=f"setfield=tff,{dein},setsar={w['sar']}",
-                                   lines=w['height'])
+        fps = w['field_rate'] if p50 else w['field_rate'] / 2      # output frame rate, for the moving looks
+        graph = looks.filter_graph(segs, overscan, True, pre=f"setfield=tff,{dein},setsar={w['sar']}",
+                                   lines=w['height'], fps=fps)
         vout = '[v]'
         if ROTATIONS.get(rotate):
             graph += f';[v]{ROTATIONS[rotate]}[vr]'

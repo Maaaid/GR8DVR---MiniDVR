@@ -239,6 +239,29 @@ def convert(src, dst, args):
         tops = sum(is_top(np.frombuffer(r.stdout[k * fs:k * fs + w * h], np.uint8).reshape(h, w)) for k in range(got))
         return 0.3 <= tops / got <= 0.7
 
+    def wss_parity(path, half=12):
+        """Top (True) / bottom per field from the WSS line, locked to the alternation.
+
+        A fixed threshold on one field at a time misreads bright, detailed bottom fields (sunlit texture on row 0)
+        as top fields, and every misread throws a field away - 27% of a sunny clip in testing, which shows up as
+        jumps in the picture and video that runs shorter than its sound. Fields alternate unless the DVR really
+        drops or repeats one, so instead ask, around each field, which of the two interleaved phases carries the
+        WSS line: the field is top if its own phase scores higher than the other one. A real slip flips the phase
+        and is picked up within a few fields."""
+        crop = (dvf[1] + ',' if dvf else '') + f'crop={w}:2:0:0'
+        r = subprocess.run(['ffmpeg', '-v', 'error', '-i', path, '-vf', crop, '-f', 'rawvideo', '-pix_fmt', 'gray',
+                            '-'], capture_output=True)
+        rows = np.frombuffer(r.stdout, np.uint8)[:len(r.stdout) // (2 * w) * 2 * w].reshape(-1, 2, w).astype(np.int16)
+        m = np.abs(rows[:, 0, 16:w - 24] - rows[:, 1, 16:w - 24]).mean(1)
+        n = len(m)
+        out = []
+        for i in range(n):
+            a, b = max(0, i - half), min(n, i + half + 1)
+            idx = np.arange(a, b)
+            mine, other = m[idx[(idx - i) % 2 == 0]], m[idx[(idx - i) % 2 == 1]]
+            out.append(bool(len(other) and mine.mean() > other.mean()) if len(other) else bool(m[i] > args.wss))
+        return out
+
     def picture_parity(path):
         """Top (True) / bottom per field from the picture alone (no WSS); see the module docstring."""
         dec = subprocess.Popen(['ffmpeg', '-v', 'error', '-i', path, *dvf, '-f', 'rawvideo', '-pix_fmt', 'gray', '-'],
@@ -283,7 +306,7 @@ def convert(src, dst, args):
         use_wss = False
     if not use_wss:
         print('  finding the field order from the picture...', flush=True)
-    parity = None if use_wss else picture_parity(src)
+    parity = wss_parity(src) if use_wss else picture_parity(src)
     tmp = tempfile.TemporaryDirectory()
     audio = avi_audio(src, os.path.join(tmp.name, 'audio.wav')) or src
     dec = subprocess.Popen(['ffmpeg', '-v', 'error', '-i', src, *dvf, '-f', 'rawvideo', '-pix_fmt', 'yuv422p', '-'],

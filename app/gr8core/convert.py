@@ -155,12 +155,27 @@ def convert(src, out_dir, fmt, quality='High', rotate='0°', deinterlace=True, o
     return dst
 
 
-def preview_png(src, t=0.0, rotate='0°', width=320, info=None, size=None):
-    """One frame as PNG bytes (for the preview pane). size='320:240' forces a shape (DVR field pictures)."""
+def preview_png(src, t=0.0, rotate='0°', width=320, info=None, size=None, look=None, look_fps=50):
+    """One frame as PNG bytes (for the preview pane). size='320:240' forces a shape (DVR field pictures).
+    look: a GR8DVR look number to show on the frame (looks.LOOKS), look_fps the rate it is tuned for. The moving
+    looks (trails, colour ghosts) need the frames before: those start decoding a little earlier and drop them."""
+    from . import looks
     vf = vfilters(info, rotate, deinterlace=True)
     vf = (vf + ',' if vf else '') + (f'scale={size}' if size else f'scale={width}:-2')
+    rot = ''
     if size and ROTATIONS.get(rotate):
-        vf = f'scale={size},' + ROTATIONS[rotate]
+        vf, rot = f'scale={size}', ROTATIONS[rotate]
+    warm = 0.0
+    if look is not None:
+        nominal = _rate((info or {}).get('fps')) or 25.0
+        if look in looks.MOVING:
+            warm = min(t, 24 / nominal)
+        skip = round(warm * nominal)
+        vf = (f'[in]{vf}[lk0];' + looks.LOOKS[look][2]('lk0', 'lk1', look_fps)
+              + f";[lk1]{f'trim=start_frame={skip},' if skip else ''}{rot or 'null'}[out]")
+    elif rot:
+        vf += ',' + rot
+    t -= warm
     pre = max(0.0, t - 3.0)                      # coarse seek, then accurate decode (robust on .mts/.ts)
     for seek in (['-ss', f'{pre:.2f}', '-i', src, '-ss', f'{t - pre:.2f}'], ['-i', src, '-ss', f'{t:.2f}']):
         r = _sp.run(['ffmpeg', '-v', 'error'] + seek + ['-frames:v', '1', '-vf', vf,

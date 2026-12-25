@@ -27,8 +27,8 @@ n = firmware.write(card, STOCK, 'restore')
 check(open(os.path.join(card, n), 'rb').read() == open(STOCK, 'rb').read(), 'restore: Eachine original written')
 check(len(fw['patches']) > 30 and all(len(p) == 3 for p in fw['patches']), 'patch data only (no vendor image in the app)')
 # looks graph sanity
-g = looks.filter_graph([(0, 1, 1), (1, 2, 5), (2, None, 0)])
-check(g.count('trim=') == 3 and 'pseudocolor=preset=inferno' in g and g.endswith('concat=n=3:v=1:a=0[v]'), 'looks graph built per segment')
+g = looks.filter_graph([(0, 1, 1), (1, 2, 2), (2, None, 7)])
+check(g.count('trim=') == 3 and 'pseudocolor=preset=inferno' in g and 'tpad=' in g and g.endswith('concat=n=3:v=1:a=0[v]'), 'looks graph built per segment')
 # import a real clip
 out = tempfile.mkdtemp()
 logs = []
